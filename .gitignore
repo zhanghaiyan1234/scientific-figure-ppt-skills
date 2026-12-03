@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.tmp
+.DS_Store
+.venv/
+.env
+.env.*
+*.log
+credentials*
+token*
+*.pptx
