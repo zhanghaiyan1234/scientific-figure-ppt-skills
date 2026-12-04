@@ -11,25 +11,27 @@ source's scientific claims/evidence and the template's attached style hierarchy
 through real editable PPTX delivery and rendered review.
 
 
-## Mandatory case checklist (do these, in order)
+## Completion contract
 
-1. Finish the full pipeline for this case within the 64-request/900-second
-   budget: inspect the source and the template once, build once, export
-   previews once; fix by editing the spec, never by blind re-runs.
-2. Use the template's real master/layout inheritance for **every** slide via
-   exact `layout_name`/`layout_index`; never deliver a recolored blank deck,
-   a stock theme, or bitmap-flattened masters.
-3. Read the `output_contract` in `/input/case.json` and `/input/task.md` and
-   fill **every** required field in the final `result.json`; give honest
-   explicit values — never omit a key, never invent a value.
-4. Every slide's content traces to the actual material (page/figure/table +
-   verbatim evidence); one claim per page; notes add context without
-   repeating visible copy.
-5. Open every rendered slide PNG once: inherited typography and positions,
-   no unreadable font shrink, no stretched figures, captions attached to the
-   right figures. Fix via the spec, not post-hoc hacks.
-6. If something cannot be completed, deliver the real partial artifacts and
-   state exactly what manual step remains; never fabricate.
+1. Bind every slide to an actual template layout and retain its requested and
+   actual `layout_binding` part names. Use semantic placeholders for body,
+   comparison, picture and caption content. Orphaned template parts, a stock
+   theme and bitmap-flattened masters do not establish inheritance.
+2. Preserve inherited font size and paragraph spacing unless explicit styling
+   or measured overflow requires a documented local adjustment. Preserve figure
+   aspect ratio and attach each caption to its evidence-bound figure or chart.
+3. Inspect source and template once, make one initial build/export, inspect
+   every slide, apply targeted spec corrections, then re-export and inspect the
+   affected final slides. Avoid blind unchanged reruns; reserve packaging time.
+4. Check every `output_contract` field against the final result. Requirement
+   prose is not an answer: unresolved values stay `null` with explicit status
+   and remaining work. Preview reports must match the final PPTX SHA256; stale
+   or hashless preview reports cannot certify success.
+5. For migration, keep a per-slide object-disposition ledger: source object,
+   output object, preserved/converted/unsupported status and limitation.
+   Unsupported objects remain explicit partial work, not silent omissions.
+   `references/ENGINE_CHECKS.md` records the real synthetic PPTX regression;
+   `tests/smoke_test.py` is not an official case or runtime prerequisite.
 
 ## Required resources
 

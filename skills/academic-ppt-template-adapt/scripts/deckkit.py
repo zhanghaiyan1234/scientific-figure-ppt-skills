@@ -24,15 +24,35 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
 
-from pptx import Presentation
-from pptx.chart.data import CategoryChartData, XyChartData
-from pptx.enum.chart import XL_CHART_TYPE
-from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
-from pptx.util import Inches, Pt
+try:  # python-pptx is required for real deck I/O, not for pure layout/fit logic.
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData, XyChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
+    from pptx.util import Inches, Pt
+    PPTX_AVAILABLE = True
+    PPTX_IMPORT_ERROR = None
+except ImportError as exc:  # pragma: no cover - exercised only without python-pptx
+    PPTX_AVAILABLE = False
+    PPTX_IMPORT_ERROR = str(exc)
+    Presentation = CategoryChartData = XyChartData = None
+    XL_CHART_TYPE = MSO_SHAPE_TYPE = PP_PLACEHOLDER = None
+
+    def Inches(value):  # EMU constants are fixed by ECMA-376, not by python-pptx.
+        return int(round(value * 914400))
+
+    def Pt(value):
+        return int(round(value * 12700))
 
 
 class DeckKitError(ValueError):
     """An input or preservation error that must not produce a partial deck."""
+
+
+def require_pptx():
+    if not PPTX_AVAILABLE:
+        raise DeckKitError("python-pptx is required for this operation but is not installed: "
+                           f"{PPTX_IMPORT_ERROR}; install the declared runtime dependency instead of faking a deck")
 
 
 LAYOUT_ALIASES = {
@@ -198,34 +218,104 @@ def preflight_spec(spec: dict) -> dict:
             "slide_count_exact": exact, "page_limit": maximum}
 
 
-def resolve_layout(prs: Presentation, slide_spec: dict) -> tuple[object, dict]:
-    layouts = list(prs.slide_layouts)
-    if not layouts:
+def iter_template_layouts(prs) -> list[dict]:
+    """Enumerate layouts across ALL masters, with stable part identity."""
+    entries = []
+    for mi, master in enumerate(prs.slide_masters):
+        for li, layout in enumerate(master.slide_layouts):
+            entries.append({"master_index": mi, "master_layout_index": li,
+                            "global_index": len(entries), "layout": layout,
+                            "name": layout.name,
+                            "part": str(layout.part.partname).lstrip("/")})
+    return entries
+
+
+def _layout_record(entry, requested, selection, fallback=False, extra=None) -> dict:
+    record = {"requested": requested, "resolved": entry["name"],
+              "layout_part": entry["part"], "layout_partname": entry["part"],
+              "master_index": entry["master_index"],
+              "master_layout_index": entry["master_layout_index"],
+              "layout_index": entry["global_index"],
+              "selection": selection, "fallback": bool(fallback)}
+    if extra:
+        record.update(extra)
+    return record
+
+
+def _entry_for_index(entries, idx, master_index):
+    if isinstance(idx, bool) or not isinstance(idx, int):
+        raise DeckKitError(f"layout_index must be an integer or null (null means unspecified): {idx!r}")
+    if master_index is not None:
+        scoped = [e for e in entries if e["master_index"] == master_index]
+        if not 0 <= idx < len(scoped):
+            raise DeckKitError(f"layout_index {idx} out of range for master {master_index} "
+                               f"({len(scoped)} layouts)")
+        return scoped[idx]
+    if not 0 <= idx < len(entries):
+        raise DeckKitError(f"layout_index {idx} out of range across all masters ({len(entries)} layouts)")
+    return entries[idx]
+
+
+def resolve_layout(prs: "Presentation", slide_spec: dict) -> tuple[object, dict]:
+    """Select a REAL template layout. Null selectors mean 'not specified'.
+
+    Exact selection precedence: layout_part > layout_name > layout_index.
+    All masters are searched; ambiguous names must be disambiguated with
+    layout_master_index or layout_part so inheritance is never guessed.
+    """
+    entries = iter_template_layouts(prs)
+    if not entries:
         raise DeckKitError("template has no slide layouts")
-    requested = slide_spec.get("layout_name")
-    if requested is not None:
-        for i, layout in enumerate(layouts):
-            if layout.name == requested:
-                return layout, {"requested": requested, "resolved": layout.name,
-                                "layout_index": i, "fallback": False}
-        raise DeckKitError(f"exact template layout_name not found: {requested}")
-    if "layout_index" in slide_spec:
-        idx = slide_spec["layout_index"]
-        if not isinstance(idx, int) or not 0 <= idx < len(layouts):
-            raise DeckKitError(f"layout_index out of range: {idx}")
-        return layouts[idx], {"requested": idx, "resolved": layouts[idx].name,
-                              "layout_index": idx, "fallback": False}
+    requested_name = slide_spec.get("layout_name")
+    requested_part = slide_spec.get("layout_part") or slide_spec.get("layout_partname")
+    requested_index = slide_spec.get("layout_index")  # explicit null is ignored
+    master_index = slide_spec.get("layout_master_index")
+    if master_index is not None and (isinstance(master_index, bool) or not isinstance(master_index, int)
+                                     or not any(e["master_index"] == master_index for e in entries)):
+        raise DeckKitError(f"layout_master_index does not identify a template master: {master_index!r}")
+    evidence_request = {"requested_layout_name": requested_name,
+                        "requested_layout_index": requested_index,
+                        "requested_layout_part": requested_part,
+                        "requested_master_index": master_index}
+    if requested_part is not None:
+        wanted = str(requested_part).lstrip("/")
+        matches = [e for e in entries if e["part"] == wanted]
+        if len(matches) != 1:
+            raise DeckKitError(f"layout_part {requested_part!r} does not identify exactly one template layout; "
+                               f"matches={[e['part'] for e in matches]}")
+        return matches[0]["layout"], _layout_record(matches[0], requested_part, "layout_part",
+                                                    extra=evidence_request)
+    if requested_name is not None:
+        matches = [e for e in entries if e["name"] == requested_name and
+                   (master_index is None or e["master_index"] == master_index)]
+        if not matches:
+            raise DeckKitError(f"exact template layout_name not found: {requested_name}")
+        if len(matches) > 1:
+            raise DeckKitError(f"layout_name {requested_name!r} is ambiguous across masters; supply "
+                               f"layout_master_index or layout_part. Candidates="
+                               f"{[(e['master_index'], e['part']) for e in matches]}")
+        return matches[0]["layout"], _layout_record(matches[0], requested_name, "layout_name",
+                                                    extra=evidence_request)
+    if requested_index is not None:
+        entry = _entry_for_index(entries, requested_index, master_index)
+        return entry["layout"], _layout_record(entry, requested_index, "layout_index",
+                                               extra=evidence_request)
     logical = slide_spec.get("layout", "content")
     aliases = LAYOUT_ALIASES.get(logical, (str(logical),))
     for alias in aliases:
-        for i, layout in enumerate(layouts):
-            if alias.lower() in (layout.name or "").lower():
-                return layout, {"requested": logical, "resolved": layout.name,
-                                "layout_index": i, "fallback": alias != aliases[0]}
-    idx = DEFAULT_LAYOUT_INDEX.get(logical, min(1, len(layouts) - 1))
-    idx = min(idx, len(layouts) - 1)
-    return layouts[idx], {"requested": logical, "resolved": layouts[idx].name,
-                          "layout_index": idx, "fallback": True}
+        matches = [e for e in entries if alias.lower() in (e["name"] or "").lower() and
+                   (master_index is None or e["master_index"] == master_index)]
+        if matches:
+            entry = matches[0]
+            extra = dict(evidence_request)
+            if len(matches) > 1:
+                extra["alias_candidates"] = [e["part"] for e in matches]
+            return entry["layout"], _layout_record(entry, logical, "alias",
+                                                   fallback=alias != aliases[0], extra=extra)
+    idx = DEFAULT_LAYOUT_INDEX.get(logical, min(1, len(entries) - 1))
+    entry = entries[min(idx, len(entries) - 1)]
+    return entry["layout"], _layout_record(entry, logical, "default_fallback", fallback=True,
+                                           extra=evidence_request)
 
 
 def remove_template_slides(prs: Presentation) -> int:
@@ -237,6 +327,10 @@ def remove_template_slides(prs: Presentation) -> int:
     return len(slide_ids)
 
 
+def _same_shape(a, b) -> bool:
+    return a is not None and b is not None and a._element is b._element
+
+
 def placeholder(slide, role: str, explicit_idx=None):
     if explicit_idx is not None:
         for ph in slide.placeholders:
@@ -245,22 +339,63 @@ def placeholder(slide, role: str, explicit_idx=None):
         raise DeckKitError(f"{role}_placeholder_idx {explicit_idx} is absent on this slide")
     if role == "title":
         return slide.shapes.title
+    if role == "body":
+        bodies = body_placeholders(slide)
+        return bodies[0] if bodies else None
     title = slide.shapes.title
     candidates = []
     for ph in slide.placeholders:
-        if title is not None and ph == title:
+        if title is not None and _same_shape(ph, title):
             continue
         try:
             phtype = ph.placeholder_format.type
         except ValueError:
             continue
-        if role == "body" and phtype in (PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT,
-                                         PP_PLACEHOLDER.VERTICAL_BODY, PP_PLACEHOLDER.VERTICAL_OBJECT,
-                                         PP_PLACEHOLDER.SUBTITLE):
-            candidates.append(ph)
-        elif role == "picture" and phtype == PP_PLACEHOLDER.PICTURE:
+        if role == "picture" and phtype == PP_PLACEHOLDER.PICTURE:
             candidates.append(ph)
     return candidates[0] if candidates else None
+
+
+def body_placeholders(slide, explicit_idx=None) -> list:
+    """All usable text body/content placeholders, ordered by placeholder idx.
+
+    Comparison/two-content layouts legitimately have more than one. SUBTITLE is
+    used only when no real body/content placeholder exists.
+    """
+    if explicit_idx is not None:
+        ph = placeholder(slide, "body", explicit_idx)
+        return [ph]
+    title = slide.shapes.title
+    bodies, subtitles = [], []
+    for ph in slide.placeholders:
+        if title is not None and _same_shape(ph, title):
+            continue
+        try:
+            phtype = ph.placeholder_format.type
+        except ValueError:
+            continue
+        if phtype in (PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT,
+                      PP_PLACEHOLDER.VERTICAL_BODY, PP_PLACEHOLDER.VERTICAL_OBJECT):
+            bodies.append(ph)
+        elif phtype == PP_PLACEHOLDER.SUBTITLE:
+            subtitles.append(ph)
+    ordered = sorted(bodies, key=lambda p: p.placeholder_format.idx)
+    return ordered or subtitles
+
+
+def caption_placeholder(slide, used_shapes=(), explicit_idx=None):
+    """A real template placeholder for a caption, never the body slot in use."""
+    if explicit_idx is not None:
+        ph = placeholder(slide, "body", explicit_idx)
+        if any(_same_shape(ph, used) for used in used_shapes):
+            raise DeckKitError(f"caption_placeholder_idx {explicit_idx} is already used for body text")
+        return ph
+    candidates = [ph for ph in body_placeholders(slide)
+                  if not any(_same_shape(ph, used) for used in used_shapes)]
+    if not candidates:
+        return None
+    # Caption slots are typically the smaller/lower text placeholder.
+    return min(candidates, key=lambda p: (int(p.width) * int(p.height), p.placeholder_format.idx))
 
 
 def char_em(ch: str) -> float:
@@ -320,21 +455,40 @@ def body_paragraphs(body) -> list[dict]:
     return result
 
 
-def fit_body(tf, body, width: int, height: int, base_size=18, min_size=16) -> dict:
+def fit_body(tf, body, width: int, height: int, base_size=None, min_size=None,
+             estimate_size=18) -> dict:
+    """Write body text while preserving template typography by default.
+
+    base_size=None (the default) leaves run sizes and paragraph spacing
+    INHERITED from the layout/master when the estimated inherited size fits.
+    Explicit local sizes/space_after are written only when the caller requested
+    a size or the text would overflow at the assumed inherited size. The
+    inherited size itself cannot be read reliably by python-pptx, so
+    estimate_size (documented default 18 pt) is used for estimation only and is
+    recorded honestly in the returned evidence.
+    """
     paragraphs = body_paragraphs(body)
-    if isinstance(base_size, bool) or not isinstance(base_size, (int, float)):
-        raise DeckKitError("font_size must be numeric")
+    if min_size is None:
+        min_size = 16
     if isinstance(min_size, bool) or not isinstance(min_size, (int, float)) or min_size < 14:
         raise DeckKitError("min_font_size must be numeric and >= 14 pt")
-    if base_size < min_size:
-        raise DeckKitError("font_size cannot be below min_font_size")
+    if base_size is not None:
+        if isinstance(base_size, bool) or not isinstance(base_size, (int, float)):
+            raise DeckKitError("font_size must be numeric or null (null keeps inherited sizes)")
+        if base_size < min_size:
+            raise DeckKitError("font_size cannot be below min_font_size")
+        estimate_base = float(base_size)
+    else:
+        if isinstance(estimate_size, bool) or not isinstance(estimate_size, (int, float)) or estimate_size < min_size:
+            raise DeckKitError("estimate_size must be numeric and >= min_font_size")
+        estimate_base = float(estimate_size)
     tf.clear()
     tf.word_wrap = True
     width_pt = max(1.0, (width - tf.margin_left - tf.margin_right) / 12700.0)
     height_pt = max(1.0, (height - tf.margin_top - tf.margin_bottom) / 12700.0)
     chosen = None
     estimates = []
-    for size in range(int(math.ceil(base_size)), int(math.floor(min_size)) - 1, -1):
+    for size in range(int(math.ceil(estimate_base)), int(math.floor(min_size)) - 1, -1):
         if size < min_size:
             continue
         lines = 0
@@ -350,17 +504,27 @@ def fit_body(tf, body, width: int, height: int, base_size=18, min_size=16) -> di
     if chosen is None and paragraphs:
         raise DeckKitError("body cannot fit at readable minimum %.1f pt; split or shorten it. Estimates: %s" %
                            (min_size, json.dumps(estimates[-1], ensure_ascii=False)))
-    chosen = chosen or int(math.ceil(base_size))
+    chosen = chosen or int(math.ceil(estimate_base))
+    # Explicit caller size always wins; otherwise only a real overflow fix
+    # justifies overriding inherited size/spacing.
+    apply_override = bool(paragraphs) and (base_size is not None or chosen < estimate_base)
     for i, item in enumerate(paragraphs):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
         p.text = item["text"]
         p.level = item["level"]
-        p.space_after = Pt(4)
-        for run in p.runs:
-            # Size is local overflow control; font family and color still inherit.
-            run.font.size = Pt(chosen)
-    return {"font_size_pt": chosen, "min_font_size_pt": min_size,
-            "estimates": estimates, "shrunk": chosen < base_size}
+        if apply_override:
+            p.space_after = Pt(4)
+            for run in p.runs:
+                # Size is local overflow control; font family and color still inherit.
+                run.font.size = Pt(chosen)
+    return {"font_size_pt": chosen if apply_override else None,
+            "estimated_size_pt": chosen,
+            "inherited_estimate_pt": estimate_base if base_size is None else None,
+            "min_font_size_pt": min_size,
+            "local_size_override": apply_override,
+            "space_after_pt": 4 if apply_override else None,
+            "spacing_preserved": not apply_override,
+            "estimates": estimates, "shrunk": chosen < estimate_base}
 
 
 def set_title(slide, text: str, explicit_idx=None, base_size=44, min_size=20) -> dict:
@@ -427,17 +591,17 @@ def validate_image(path_value) -> tuple[str, tuple[int, int], str]:
     return str(path), size, sha256_file(path)
 
 
-def add_caption(slide, caption: str, box) -> object:
-    x, y, w, h = box
-    cap_h = min(Inches(0.48), max(Inches(0.28), h // 6))
-    shape = slide.shapes.add_textbox(x, y + h - cap_h, w, cap_h)
-    shape.name = "deckkit_caption"
-    tf = shape.text_frame
+def fit_caption_text(tf, caption: str, width: int, height: int, inherited_ok=False) -> dict:
+    """Fit caption text into an existing text frame; 10 pt readable minimum.
+
+    With inherited_ok=True (a real template caption placeholder) no local size
+    is written while the estimated inherited 11 pt fits.
+    """
     tf.clear()
     tf.word_wrap = True
     tf.paragraphs[0].text = caption
-    width_pt = max(1.0, (w - tf.margin_left - tf.margin_right) / 12700.0)
-    height_pt = max(1.0, (cap_h - tf.margin_top - tf.margin_bottom) / 12700.0)
+    width_pt = max(1.0, (width - tf.margin_left - tf.margin_right) / 12700.0)
+    height_pt = max(1.0, (height - tf.margin_top - tf.margin_bottom) / 12700.0)
     chosen = None
     for size in (11, 10):
         if wrap_estimate(caption, width_pt / size - 0.3) * size * 1.15 <= height_pt:
@@ -445,12 +609,42 @@ def add_caption(slide, caption: str, box) -> object:
             break
     if chosen is None:
         raise DeckKitError("caption is too long for its readable 10 pt minimum; shorten the caption")
-    for run in tf.paragraphs[0].runs:
-        run.font.size = Pt(chosen)
+    override = not (inherited_ok and chosen == 11)
+    if override:
+        for run in tf.paragraphs[0].runs:
+            run.font.size = Pt(chosen)
+    return {"font_size_pt": chosen if override else None, "estimated_size_pt": chosen,
+            "local_size_override": override}
+
+
+def add_caption(slide, caption: str, box) -> object:
+    x, y, w, h = box
+    cap_h = min(Inches(0.48), max(Inches(0.28), h // 6))
+    shape = slide.shapes.add_textbox(x, y + h - cap_h, w, cap_h)
+    shape.name = "deckkit_caption"
+    fit_caption_text(shape.text_frame, caption, w, cap_h)
     return shape
 
 
-def add_figure(slide, image_spec, caption, box) -> dict:
+def insert_picture_contain(picture_ph, path: str, iw: int, ih: int):
+    """Insert into a REAL picture placeholder without crop or distortion.
+
+    python-pptx insert_picture crops to fill the placeholder; reset every crop
+    and resize to contained aspect-preserving geometry inside the original box.
+    """
+    x, y, w, h = _box(picture_ph)
+    pic = picture_ph.insert_picture(path)
+    pic.crop_left = pic.crop_top = pic.crop_right = pic.crop_bottom = 0
+    scale = min(w / iw, h / ih)
+    draw_w, draw_h = max(1, int(iw * scale)), max(1, int(ih * scale))
+    pic.left = x + (w - draw_w) // 2
+    pic.top = y + (h - draw_h) // 2
+    pic.width, pic.height = draw_w, draw_h
+    return pic
+
+
+def add_figure(slide, image_spec, caption, box, picture_ph=None, caption_ph=None,
+               caption_shape=None) -> dict:
     if isinstance(image_spec, str):
         path, caption = image_spec, caption
         alt_text = caption
@@ -462,18 +656,41 @@ def add_figure(slide, image_spec, caption, box) -> dict:
         raise DeckKitError("image must be a path or object")
     path, (iw, ih), digest = validate_image(path)
     x, y, w, h = box
-    cap_h = min(Inches(0.48), max(Inches(0.28), h // 6)) if caption else 0
+    caption_target = None
+    if caption_shape is not None:
+        # Reuse the previous caption object on local replacement: no duplicates.
+        cap_h = 0
+    else:
+        cap_h = min(Inches(0.48), max(Inches(0.28), h // 6)) if (caption and caption_ph is None) else 0
     available_h = max(1, h - cap_h)
-    scale = min(w / iw, available_h / ih)
-    draw_w, draw_h = max(1, int(iw * scale)), max(1, int(ih * scale))
-    pic = slide.shapes.add_picture(path, x + (w - draw_w) // 2,
-                                   y + (available_h - draw_h) // 2, draw_w, draw_h)
+    if picture_ph is not None:
+        pic = insert_picture_contain(picture_ph, path, iw, ih)
+        placement = "picture_placeholder"
+    else:
+        scale = min(w / iw, available_h / ih)
+        draw_w, draw_h = max(1, int(iw * scale)), max(1, int(ih * scale))
+        pic = slide.shapes.add_picture(path, x + (w - draw_w) // 2,
+                                       y + (available_h - draw_h) // 2, draw_w, draw_h)
+        placement = "free_picture_contained"
     pic.name = "deckkit_source_figure"
     pic._element.nvPicPr.cNvPr.set("descr", alt_text or "Source figure")
     if caption:
-        add_caption(slide, caption, box)
+        if caption_shape is not None:
+            fit_caption_text(caption_shape.text_frame, caption,
+                             caption_shape.width, caption_shape.height,
+                             inherited_ok=bool(getattr(caption_shape, "is_placeholder", False)))
+            caption_target = (f"placeholder_idx_{caption_shape.placeholder_format.idx}"
+                              if getattr(caption_shape, "is_placeholder", False) else caption_shape.name)
+        elif caption_ph is not None:
+            fit_caption_text(caption_ph.text_frame, caption, caption_ph.width,
+                             caption_ph.height, inherited_ok=True)
+            caption_target = f"placeholder_idx_{caption_ph.placeholder_format.idx}"
+        else:
+            cap_shape = add_caption(slide, caption, box)
+            caption_target = cap_shape.name
     return {"path": path, "sha256": digest, "pixel_size": [iw, ih],
-            "caption": caption, "aspect_ratio_preserved": True, "crop": [0, 0, 0, 0]}
+            "caption": caption, "aspect_ratio_preserved": True, "crop": [0, 0, 0, 0],
+            "placement": placement, "caption_target": caption_target}
 
 
 def _finite_number(value, label):
@@ -533,11 +750,13 @@ def chart_payload(chart: dict) -> tuple[object, str, dict]:
     return data, types[kind], snapshot
 
 
-def add_native_chart(slide, chart_spec: dict, box) -> dict:
+def add_native_chart(slide, chart_spec: dict, box, caption_ph=None) -> dict:
     data, chart_type, snapshot = chart_payload(chart_spec)
     x, y, w, h = box
     caption = chart_spec.get("caption")
-    cap_h = min(Inches(0.48), max(Inches(0.28), h // 6)) if caption else 0
+    # A real caption slot owns its own geometry. Reserve caption height only
+    # when a separate textbox will share the chart's region.
+    cap_h = min(Inches(0.48), max(Inches(0.28), h // 6)) if caption and caption_ph is None else 0
     frame = slide.shapes.add_chart(chart_type, x, y, w, h - cap_h, data)
     chart = frame.chart
     if chart_spec.get("title"):
@@ -550,7 +769,15 @@ def add_native_chart(slide, chart_spec: dict, box) -> dict:
         chart.value_axis.has_title = True
         chart.value_axis.axis_title.text_frame.text = str(chart_spec["y_axis_title"])
     if caption:
-        add_caption(slide, str(caption), box)
+        if caption_ph is not None:
+            fit_caption_text(caption_ph.text_frame, str(caption), caption_ph.width,
+                             caption_ph.height, inherited_ok=True)
+            snapshot["caption_target"] = f"placeholder_idx_{caption_ph.placeholder_format.idx}"
+        else:
+            cap_shape = add_caption(slide, str(caption), box)
+            snapshot["caption_target"] = cap_shape.name
+    else:
+        snapshot["caption_target"] = None
     snapshot["native_editable"] = True
     return snapshot
 
@@ -565,17 +792,29 @@ def build_deck(spec: dict, out_path, base_dir=None) -> dict:
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     template = spec.get("template")
+    if not template and not spec.get("allow_missing_template"):
+        raise DeckKitError(
+            "spec.template is required: this workflow adapts content to a real supplied template. "
+            "Set allow_missing_template: true ONLY for explicitly synthetic/default-stock-theme "
+            "development fixtures; such decks are not template adaptations.")
+    require_pptx()
     prs = Presentation(str(template)) if template else Presentation()
     changes = []
+    if not template:
+        changes.append({"what": "stock_default_theme_used",
+                        "why": "allow_missing_template was explicitly set; no real template inheritance claimed"})
     removed = remove_template_slides(prs)
     if removed:
         changes.append({"what": "removed_template_example_slides", "count": removed,
                         "why": "masters/layouts/theme retained; example pages are not deck content"})
-    mapping = {"schema_version": 2, "synthetic": bool(spec.get("synthetic", False)),
+    mapping = {"schema_version": 3, "synthetic": bool(spec.get("synthetic", False)),
                "request": request, "title": spec.get("title"),
                "uncertainty": spec.get("uncertainty", []),
                "template": {"path": str(template) if template else None,
-                            "sha256": sha256_file(template) if template else None},
+                            "sha256": sha256_file(template) if template else None,
+                            "required": True,
+                            "allow_missing_template": bool(spec.get("allow_missing_template")),
+                            "stock_default_theme": not bool(template)},
                "slides": [], "change_records": changes, "warnings": list(request["warnings"])}
     for i, slide_spec in enumerate(all_slides(spec), 1):
         layout, layout_record = resolve_layout(prs, slide_spec)
@@ -589,29 +828,77 @@ def build_deck(spec: dict, out_path, base_dir=None) -> dict:
             sub = placeholder(slide, "body")
             if sub is None:
                 raise DeckKitError(f"slide {i}: subtitle requested but no subtitle/body placeholder exists")
-            sub.text = str(slide_spec["subtitle"])
             fit_body(sub.text_frame, str(slide_spec["subtitle"]), sub.width, sub.height, 20, 16)
         if layout_record["fallback"]:
             changes.append({"slide": i, "what": "layout_fallback", **layout_record})
         body = body_paragraphs(slide_spec.get("body"))
+        bodies_spec = slide_spec.get("bodies")
+        if bodies_spec is not None:
+            if body:
+                raise DeckKitError(f"slide {i}: use body OR bodies (multi-slot comparison), not both")
+            if not isinstance(bodies_spec, list) or not bodies_spec:
+                raise DeckKitError(f"slide {i}: bodies must be a non-empty list of "
+                                   "{placeholder_idx, body} slot objects")
         visual = slide_spec.get("image") or slide_spec.get("chart")
-        # Use the actual template content slot even for a visual-only slide.
-        body_ph = placeholder(slide, "body", slide_spec.get("body_placeholder_idx")) if (body or visual) else None
-        if (body or visual) and body_ph is None and placeholder(slide, "picture") is None:
-            raise DeckKitError(f"slide {i}: selected layout has no usable content/picture placeholder")
+        caption_text = slide_spec.get("caption")
+        if isinstance(slide_spec.get("image"), dict):
+            caption_text = slide_spec["image"].get("caption", caption_text)
+        if isinstance(slide_spec.get("chart"), dict):
+            caption_text = slide_spec["chart"].get("caption", caption_text)
+        used_text_slots = []
+        body_fits = []
+        fit = None
+        if bodies_spec is not None:
+            # Comparison/two-content: fill each requested REAL slot or fail.
+            available = {ph.placeholder_format.idx: ph for ph in body_placeholders(slide)}
+            for slot in bodies_spec:
+                if not isinstance(slot, dict) or "body" not in slot:
+                    raise DeckKitError(f"slide {i}: each bodies entry needs placeholder_idx and body")
+                idx = slot.get("placeholder_idx")
+                if idx not in available:
+                    raise DeckKitError(f"slide {i}: unsupported slot combination; body placeholder idx {idx} "
+                                       f"is absent on layout {layout_record['resolved']} "
+                                       f"(available: {sorted(available)})")
+                ph = available[idx]
+                used_text_slots.append(ph)
+                fit = fit_body(ph.text_frame, slot["body"], ph.width, ph.height,
+                               slot.get("font_size", slide_spec.get("font_size")),
+                               slot.get("min_font_size", slide_spec.get("min_font_size")))
+                body_fits.append({"placeholder_idx": idx, **fit})
+                if fit["shrunk"]:
+                    changes.append({"slide": i, "what": "body_font_fit", "placeholder_idx": idx,
+                                    "after_pt": fit["font_size_pt"], "minimum_pt": fit["min_font_size_pt"]})
+            fit = None
+            body_ph = None
+        else:
+            body_ph = placeholder(slide, "body", slide_spec.get("body_placeholder_idx")) if (body or visual) else None
+            if body and body_ph is None:
+                raise DeckKitError(f"slide {i}: unsupported slot combination; body text was supplied but layout "
+                                   f"{layout_record['resolved']!r} has no text body placeholder. Choose a content/"
+                                   "comparison layout or move the text to notes instead of dropping it.")
+            if (body or visual) and body_ph is None and placeholder(slide, "picture") is None:
+                raise DeckKitError(f"slide {i}: selected layout has no usable content/picture placeholder")
         picture_ph = placeholder(slide, "picture") if visual else None
+        if picture_ph is not None and body_ph is not None and _same_shape(picture_ph, body_ph):
+            picture_ph = None
+        if body_ph is not None and body:
+            used_text_slots.append(body_ph)
         # A picture-with-caption layout's real picture slot wins for visual-only
-        # content; its smaller text placeholder remains available for body text.
-        if visual and picture_ph is not None and not body:
+        # content; its text placeholder remains available for the caption. On a
+        # content layout, the content slot supplies visual geometry and must NOT
+        # also be overwritten with caption text.
+        visual_slot = None
+        if visual and picture_ph is not None and not body and bodies_spec is None:
+            visual_slot = picture_ph
             region = _box(picture_ph)
         else:
+            visual_slot = body_ph if visual else None
             region = _box(body_ph) if body_ph is not None else None
         if region is None and picture_ph is not None:
             region = _box(picture_ph)
         if region is None and visual:
             region = (int(prs.slide_width * 0.08), int(prs.slide_height * 0.23),
                       int(prs.slide_width * 0.84), int(prs.slide_height * 0.65))
-        fit = None
         if body:
             if visual and region:
                 x, y, w, h = region
@@ -620,26 +907,54 @@ def build_deck(spec: dict, out_path, base_dir=None) -> dict:
                 body_ph.left, body_ph.top, body_ph.width, body_ph.height = x, y, body_w, h
                 region = (x + body_w + gap, y, w - body_w - gap, h)
             fit = fit_body(body_ph.text_frame, body, body_ph.width, body_ph.height,
-                           slide_spec.get("font_size", 18), slide_spec.get("min_font_size", 16))
+                           slide_spec.get("font_size"), slide_spec.get("min_font_size"))
+            body_fits.append({"placeholder_idx": body_ph.placeholder_format.idx, **fit})
             if fit["shrunk"]:
                 changes.append({"slide": i, "what": "body_font_fit", "after_pt": fit["font_size_pt"],
                                 "minimum_pt": fit["min_font_size_pt"]})
+        caption_ph = None
+        if visual and caption_text:
+            caption_exclusions = used_text_slots + ([visual_slot] if visual_slot is not None else [])
+            caption_ph = caption_placeholder(slide, caption_exclusions,
+                                             slide_spec.get("caption_placeholder_idx"))
         image_record, chart_record = None, None
         if slide_spec.get("image"):
-            image_record = add_figure(slide, slide_spec["image"], slide_spec.get("caption"), region)
+            use_picture_ph = picture_ph if (picture_ph is not None and not body and bodies_spec is None) else None
+            image_record = add_figure(slide, slide_spec["image"], slide_spec.get("caption"), region,
+                                      picture_ph=use_picture_ph, caption_ph=caption_ph)
         elif slide_spec.get("chart"):
-            chart_record = add_native_chart(slide, slide_spec["chart"], region)
+            chart_record = add_native_chart(slide, slide_spec["chart"], region, caption_ph=caption_ph)
         set_notes(slide, str(slide_spec["notes"]))
+        slide_texts = [s.text for s in slide.shapes if getattr(s, "has_text_frame", False)]
+        content_sha = sha256_bytes(("\n".join(slide_texts) + "\n\x00notes\x00\n" +
+                                    str(slide_spec["notes"])).encode("utf-8"))
         mapping["slides"].append({"slide_index": i, "title": slide_spec["title"],
+                                  "content_sha256": content_sha,
                                   "claim": slide_spec["claim"], "evidence": evidence_list(slide_spec["evidence"]),
                                   "layout": layout_record, "notes_present": True,
-                                  "minutes": slide_spec.get("minutes"), "title_fit": title_fit, "body_fit": fit,
+                                  "minutes": slide_spec.get("minutes"), "title_fit": title_fit,
+                                  "body_fit": fit, "body_fits": body_fits,
                                   "uncertainty": slide_spec.get("uncertainty", []),
                                   "image": image_record, "chart": chart_record})
     prs.core_properties.title = str(spec.get("title") or "Academic presentation")
     prs.core_properties.subject = "Source-bound academic slides; mechanical provenance only"
     prs.core_properties.comments = "Built by deckkit.py; claims require human source verification."
     prs.save(out)
+    # Bind every selection to the inheritance chain in the saved PPTX, not just
+    # to the in-memory layout object requested before serialization.
+    saved = Presentation(str(out))
+    if len(saved.slides) != len(mapping["slides"]):
+        raise DeckKitError("saved PPTX slide count differs from the evidence map")
+    for slide, rec in zip(saved.slides, mapping["slides"]):
+        actual_part = str(slide.slide_layout.part.partname).lstrip("/")
+        selected_part = rec["layout"]["layout_part"]
+        rec["layout_binding"] = {"selected_layout_part": selected_part,
+                                 "actual_layout_part": actual_part,
+                                 "actual_layout_name": slide.slide_layout.name,
+                                 "matches": actual_part == selected_part}
+        if actual_part != selected_part:
+            raise DeckKitError(f"slide {rec['slide_index']}: saved layout inheritance {actual_part!r} "
+                               f"does not match selected template layout {selected_part!r}")
     mapping["pptx"] = str(out)
     mapping["sha256"] = sha256_file(out)
     evidence = evidence_sidecar_path(out)
@@ -659,6 +974,7 @@ def inspect_deck(path) -> dict:
     path = Path(path)
     if not path.is_file():
         raise DeckKitError(f"PPTX not found: {path}")
+    require_pptx()
     prs = Presentation(str(path))
     layouts = []
     masters = []
@@ -668,6 +984,7 @@ def inspect_deck(path) -> dict:
                         "xml_sha256": sha256_bytes(master.element.xml.encode("utf-8"))})
         for li, layout in enumerate(master.slide_layouts):
             layouts.append({"master_index": mi, "layout_index": li, "name": layout.name,
+                            "layout_part": str(layout.part.partname).lstrip("/"),
                             "shape_count": len(layout.shapes),
                             "placeholders": [{"idx": p.placeholder_format.idx,
                                               "type": str(p.placeholder_format.type),
@@ -682,6 +999,8 @@ def inspect_deck(path) -> dict:
                 pictures.append({"name": shape.name, "sha256": sha256_bytes(shape.image.blob),
                                  "crop": [shape.crop_left, shape.crop_top, shape.crop_right, shape.crop_bottom]})
         slides.append({"slide_index": i, "layout": slide.slide_layout.name,
+                       "layout_part": str(slide.slide_layout.part.partname).lstrip("/"),
+                       "content_sha256": sha256_bytes(("\n".join(texts) + "\n\x00notes\x00\n" + notes).encode("utf-8")),
                        "title": slide.shapes.title.text if slide.shapes.title is not None else None,
                        "shape_count": len(slide.shapes), "text": texts,
                        "text_sha256": sha256_bytes("\n".join(texts).encode("utf-8")),
@@ -729,13 +1048,22 @@ def diff_decks(before_path, after_path) -> dict:
             changes.append({"slide_index": index, "status": "added"})
         elif a is None:
             changes.append({"slide_index": index, "status": "removed"})
-        elif b["xml_sha256"] != a["xml_sha256"]:
-            changes.append({"slide_index": index, "status": "changed",
-                            "title_before": b["title"], "title_after": a["title"],
-                            "text_changed": b["text_sha256"] != a["text_sha256"],
-                            "notes_changed": b["notes"]["sha256"] != a["notes"]["sha256"],
-                            "pictures_before": b["pictures"], "pictures_after": a["pictures"],
-                            "layout_before": b["layout"], "layout_after": a["layout"]})
+        else:
+            notes_changed = b["notes"]["sha256"] != a["notes"]["sha256"]
+            text_changed = b["text_sha256"] != a["text_sha256"]
+            xml_changed = b["xml_sha256"] != a["xml_sha256"]
+            # Notes-only edits must count: the old slide-XML-only comparison
+            # silently reported them as unchanged.
+            if xml_changed or notes_changed or text_changed:
+                changes.append({"slide_index": index, "status": "changed",
+                                "title_before": b["title"], "title_after": a["title"],
+                                "text_changed": text_changed, "xml_changed": xml_changed,
+                                "notes_changed": notes_changed,
+                                "notes_only": notes_changed and not xml_changed and not text_changed,
+                                "pictures_before": b["pictures"], "pictures_after": a["pictures"],
+                                "layout_before": b["layout"], "layout_after": a["layout"],
+                                "layout_part_before": b.get("layout_part"),
+                                "layout_part_after": a.get("layout_part")})
     bthemes = {x["part"]: x["sha256"] for x in before["themes"]}
     athemes = {x["part"]: x["sha256"] for x in after["themes"]}
     return {"before": before["path"], "after": after["path"],
@@ -760,7 +1088,74 @@ def _load_evidence_for_adapt(deck_path, explicit=None) -> tuple[dict, Path]:
     return evidence, path
 
 
-def _replace_picture(slide, image_spec, caption, region) -> dict:
+def _find_caption_shape(slide, wanted=None, previous_caption=None, target_hint=None,
+                        explicit_idx=None, required=False):
+    """Locate an existing caption without guessing the title or a used body slot.
+
+    Evidence-map target/caption identity is preferred. Heuristics are only a
+    compatibility fallback for externally authored decks.
+    """
+    shapes = [s for s in slide.shapes if getattr(s, "has_text_frame", False)
+              and not _same_shape(s, slide.shapes.title)]
+    target = None
+    if explicit_idx is not None:
+        matches = [s for s in shapes if getattr(s, "is_placeholder", False)
+                   and s.placeholder_format.idx == explicit_idx]
+        if len(matches) != 1:
+            raise DeckKitError(f"caption_placeholder_idx {explicit_idx} does not identify one text placeholder")
+        target = matches[0]
+    elif wanted is not None:
+        matches = [s for s in shapes if s.name == wanted]
+        if len(matches) != 1:
+            raise DeckKitError(f"caption shape {wanted!r} does not identify exactly one text object")
+        target = matches[0]
+    elif target_hint:
+        match = re.fullmatch(r"placeholder_idx_(\d+)", str(target_hint))
+        if match:
+            idx = int(match.group(1))
+            matches = [s for s in shapes if getattr(s, "is_placeholder", False)
+                       and s.placeholder_format.idx == idx]
+        else:
+            matches = [s for s in shapes if s.name == target_hint]
+        if len(matches) != 1:
+            raise DeckKitError(f"evidence caption target {target_hint!r} is absent or ambiguous; "
+                               "audit the map instead of adding a duplicate caption")
+        target = matches[0]
+    if target is None and previous_caption:
+        old = str(previous_caption).strip()
+        matches = [s for s in shapes if str(s.text or "").strip() == old]
+        if len(matches) > 1:
+            raise DeckKitError("previous caption text occurs in multiple objects; supply caption_shape_name")
+        target = matches[0] if matches else None
+    if target is None and not (explicit_idx is not None or wanted is not None or target_hint):
+        named = [s for s in shapes if s.name == "deckkit_caption"]
+        if len(named) == 1:
+            target = named[0]
+    if target is None and not (explicit_idx is not None or wanted is not None or target_hint):
+        candidates = []
+        for shape in shapes:
+            text = str(shape.text or "").strip()
+            if text and (text.startswith(("图", "表")) or
+                         text.lower().startswith(("fig", "table", "figure", "plate"))):
+                candidates.append(shape)
+        if len(candidates) == 1:
+            target = candidates[0]
+        elif len(candidates) > 1:
+            raise DeckKitError("multiple caption-like objects found; supply caption_shape_name")
+    if target is None and not (explicit_idx is not None or wanted is not None or target_hint):
+        pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        if pictures:
+            below = [s for s in shapes if str(s.text or "").strip() and _below(pictures[-1], s)]
+            if len(below) == 1:
+                target = below[0]
+    if target is None and required:
+        raise DeckKitError("caption-only edit found no unambiguous caption placeholder/text object; "
+                           "supply caption_placeholder_idx or caption_shape_name with an image edit")
+    return target
+
+
+def _replace_picture(slide, image_spec, caption, region, previous_record=None,
+                     caption_placeholder_idx=None) -> dict:
     if not isinstance(image_spec, dict):
         image_spec = {"path": image_spec, "caption": caption}
     target_name = image_spec.get("shape_name")
@@ -771,13 +1166,27 @@ def _replace_picture(slide, image_spec, caption, region) -> dict:
     old = pictures[0] if pictures else None
     if old is not None:
         region = _box(old)
-    result = add_figure(slide, image_spec, caption, region)
+    previous_record = previous_record or {}
+    caption_shape = _find_caption_shape(
+        slide, wanted=image_spec.get("caption_shape_name"),
+        previous_caption=previous_record.get("caption"),
+        target_hint=previous_record.get("caption_target"),
+        explicit_idx=caption_placeholder_idx, required=False)
+    result = add_figure(slide, image_spec, caption, region, caption_shape=caption_shape)
     new_pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE][-1]
     if old is not None:
         # Keep the original z-order position; only this explicitly edited figure changes.
         old._element.addprevious(new_pictures._element)
         old._element.getparent().remove(old._element)
     return result
+
+
+def _below(picture, shape) -> bool:
+    try:
+        return int(shape.top) >= int(picture.top) + int(picture.height) * 0.7 and \
+            int(shape.top) <= int(picture.top) + int(picture.height) + 914400 * 2
+    except (TypeError, ValueError):
+        return False
 
 
 def _related_notes_parts(zip_path, slide_number: int) -> set[str]:
@@ -836,6 +1245,20 @@ def restore_unedited_slide_parts(original, edited, output, edited_indices: set[i
     return report
 
 
+def _edit_caption(slide, caption, previous_record=None, caption_placeholder_idx=None):
+    """Apply a caption-only edit to the real caption object; never a no-op."""
+    previous_record = previous_record or {}
+    target = _find_caption_shape(
+        slide, previous_caption=previous_record.get("caption"),
+        target_hint=previous_record.get("caption_target"),
+        explicit_idx=caption_placeholder_idx, required=True)
+    fit = fit_caption_text(target.text_frame, str(caption), target.width, target.height,
+                           inherited_ok=bool(getattr(target, "is_placeholder", False)))
+    caption_target = (f"placeholder_idx_{target.placeholder_format.idx}"
+                      if getattr(target, "is_placeholder", False) else target.name)
+    return {"caption": str(caption), "caption_target": caption_target, **fit}
+
+
 def adapt_deck(deck_path, directives: dict, out_path, evidence_path=None) -> dict:
     source = Path(deck_path)
     edits = directives.get("edits")
@@ -843,6 +1266,7 @@ def adapt_deck(deck_path, directives: dict, out_path, evidence_path=None) -> dic
         raise DeckKitError("adapt directives require a non-empty edits list")
     if directives.get("add_slides") or directives.get("delete_slides") or directives.get("reorder"):
         raise DeckKitError("adapt is LOCAL only: add/delete/reorder are intentionally unsupported")
+    require_pptx()
     source_sha = sha256_file(source)
     prs = Presentation(str(source))
     if len({e.get("slide") for e in edits}) != len(edits):
@@ -850,6 +1274,25 @@ def adapt_deck(deck_path, directives: dict, out_path, evidence_path=None) -> dic
     evidence, evidence_source = _load_evidence_for_adapt(source, evidence_path)
     if len(evidence["slides"]) != len(prs.slides):
         raise DeckKitError("evidence map does not cover the input deck exactly")
+    # Verify the evidence map actually describes THIS file version when it
+    # claims to; a stale map must not silently authorize blind edits.
+    evidence_hash_note = {"checked": False}
+    map_sha = evidence.get("sha256")
+    map_pptx = evidence.get("pptx")
+    if map_sha:
+        if map_pptx and Path(str(map_pptx)).resolve() == source.resolve():
+            if str(map_sha) != source_sha:
+                raise DeckKitError(f"evidence map sha256 {map_sha} does not match input deck {source_sha}; "
+                                   "regenerate or audit the map against the actual file")
+            evidence_hash_note = {"checked": True, "match": True, "map_pptx": str(map_pptx)}
+        elif not map_pptx:
+            evidence_hash_note = {"checked": True, "match": str(map_sha) == source_sha,
+                                  "note": "map has no pptx path; hash compared against input deck"}
+            if not evidence_hash_note["match"]:
+                evidence_hash_note["note"] += " (mismatch recorded; map may describe a different deck version)"
+        else:
+            evidence_hash_note = {"checked": False,
+                                  "note": f"map describes {map_pptx}, not this input; chained adaptation"}
     try:
         by_index = {int(x["slide_index"]): x for x in evidence["slides"]}
     except (KeyError, TypeError, ValueError) as exc:
@@ -871,10 +1314,12 @@ def adapt_deck(deck_path, directives: dict, out_path, evidence_path=None) -> dic
             raise DeckKitError(f"invalid slide index: {index}")
         allowed = {"slide", "title", "body", "notes", "image", "caption", "claim", "evidence",
                    "minutes", "uncertainty", "title_placeholder_idx", "body_placeholder_idx",
-                   "font_size", "min_font_size", "title_font_size", "min_title_font_size"}
+                   "caption_placeholder_idx", "font_size", "min_font_size", "title_font_size",
+                   "min_title_font_size"}
         unknown = set(directive) - allowed
         if unknown:
             raise DeckKitError(f"slide {index}: non-local/unknown directives: {sorted(unknown)}")
+        applied = []
         slide = prs.slides[index - 1]
         edited_indices.add(index)
         rec = by_index[index]
@@ -883,16 +1328,20 @@ def adapt_deck(deck_path, directives: dict, out_path, evidence_path=None) -> dic
             rec["title_fit"] = set_title(slide, str(directive["title"]), directive.get("title_placeholder_idx"),
                                          directive.get("title_font_size", 44), directive.get("min_title_font_size", 20))
             rec["title"] = directive["title"]
+            applied.append("title")
         if "body" in directive:
             ph = placeholder(slide, "body", directive.get("body_placeholder_idx"))
             if ph is None:
                 raise DeckKitError(f"slide {index}: no body placeholder; LOCAL edit will not add arbitrary layout")
-            fit_body(ph.text_frame, directive["body"], ph.width, ph.height,
-                     directive.get("font_size", 18), directive.get("min_font_size", 16))
+            fit = fit_body(ph.text_frame, directive["body"], ph.width, ph.height,
+                           directive.get("font_size"), directive.get("min_font_size"))
+            rec["body_fit"] = {"placeholder_idx": ph.placeholder_format.idx, **fit}
+            applied.append("body")
         if "notes" in directive:
             if len(str(directive["notes"]).strip()) < 8:
                 raise DeckKitError(f"slide {index}: meaningful notes required")
             set_notes(slide, str(directive["notes"]))
+            applied.append("notes")
         if "image" in directive:
             image = directive["image"]
             caption = directive.get("caption", image.get("caption") if isinstance(image, dict) else None)
@@ -900,20 +1349,35 @@ def adapt_deck(deck_path, directives: dict, out_path, evidence_path=None) -> dic
                 raise DeckKitError(f"slide {index}: replacement image requires a caption")
             default_box = (int(prs.slide_width * 0.1), int(prs.slide_height * 0.25),
                            int(prs.slide_width * 0.8), int(prs.slide_height * 0.6))
-            rec["image"] = _replace_picture(slide, image, caption, default_box)
-        if "claim" in directive:
-            rec["claim"] = directive["claim"]
-        if "evidence" in directive:
-            rec["evidence"] = evidence_list(directive["evidence"])
-        if "minutes" in directive:
-            rec["minutes"] = directive["minutes"]
-        if "uncertainty" in directive:
-            rec["uncertainty"] = directive["uncertainty"]
+            rec["image"] = _replace_picture(slide, image, caption, default_box,
+                                            previous_record=rec.get("image"),
+                                            caption_placeholder_idx=directive.get("caption_placeholder_idx"))
+            applied.append("image")
+            if "caption" in directive:
+                applied.append("caption")
+        elif "caption" in directive:
+            # Caption-only edits must change the visible caption, not no-op.
+            caption_record = rec.get("image") if rec.get("image") is not None else rec.get("chart")
+            caption_result = _edit_caption(slide, directive["caption"], caption_record,
+                                           directive.get("caption_placeholder_idx"))
+            if rec.get("image") is not None:
+                rec["image"].update(caption_result)
+            elif rec.get("chart") is not None:
+                rec["chart"].update(caption_result)
+            else:
+                rec["image"] = caption_result
+            applied.append("caption")
+        for field in ("claim", "evidence", "minutes", "uncertainty"):
+            if field in directive:
+                rec[field] = (evidence_list(directive[field]) if field == "evidence" else directive[field])
+                applied.append(field)
         if not rec.get("claim") or not evidence_list(rec.get("evidence")):
             raise DeckKitError(f"slide {index}: edit leaves claim/evidence incomplete")
+        if not applied:
+            raise DeckKitError(f"slide {index}: directive changes nothing supported; refusing silent no-op edit")
         change_records.append({"slide_index": index, "title_before": before_title,
                                "title_after": rec.get("title"),
-                               "fields": sorted(set(directive) & {"title", "body", "notes", "image", "claim", "evidence", "minutes", "uncertainty"})})
+                               "fields": sorted(set(applied))})
     for index in sorted(edited_indices):
         rec = by_index[index]
         for ev in evidence_list(rec.get("evidence")):
@@ -930,6 +1394,12 @@ def adapt_deck(deck_path, directives: dict, out_path, evidence_path=None) -> dic
             raise DeckKitError(f"adapted timing {allocated:g} exceeds request limit {time_limit:g}")
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    for index in edited_indices:
+        slide = prs.slides[index - 1]
+        texts = [s.text for s in slide.shapes if getattr(s, "has_text_frame", False)]
+        notes = _notes_text(slide)
+        by_index[index]["content_sha256"] = sha256_bytes(
+            ("\n".join(texts) + "\n\x00notes\x00\n" + notes).encode("utf-8"))
     with tempfile.TemporaryDirectory(prefix="deckkit_adapt_") as td:
         original_snapshot = Path(td) / "original.pptx"
         raw = Path(td) / "edited.pptx"
@@ -943,6 +1413,9 @@ def adapt_deck(deck_path, directives: dict, out_path, evidence_path=None) -> dic
     evidence["adaptation"] = {"source_pptx": str(source), "source_sha256": source_sha,
                               "edited_slides": sorted(edited_indices),
                               "unedited_slide_parts": preservation,
+                              "evidence_source_hash": evidence_hash_note,
+                              "slide_content_sha256": {str(i): rec.get("content_sha256")
+                                                       for i, rec in by_index.items() if rec.get("content_sha256")},
                               "scope": "local edits only; package metadata can differ"}
     evidence["pptx"] = str(out)
     evidence["sha256"] = sha256_file(out)

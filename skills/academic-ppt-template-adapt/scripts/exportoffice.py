@@ -9,6 +9,7 @@ the JSON report is explicitly partial/failed and names the failed dependency.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,14 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def run_command(cmd, timeout):
@@ -55,7 +64,8 @@ def pdf_page_count(path, timeout=30):
 def export_deck(pptx_path, outdir, dpi=120, timeout=300, report_path=None) -> dict:
     pptx = Path(pptx_path).resolve()
     out = Path(outdir).resolve()
-    report = {"pptx": str(pptx), "status": "failed", "ok": False,
+    report = {"pptx": str(pptx), "pptx_sha256": sha256_file(pptx) if pptx.is_file() else None,
+              "status": "failed", "ok": False,
               "pdf": {"ok": False, "path": None, "backend": None},
               "png": {"ok": False, "paths": [], "backend": None},
               "warnings": [], "errors": []}
@@ -77,6 +87,13 @@ def export_deck(pptx_path, outdir, dpi=120, timeout=300, report_path=None) -> di
         return report
     report["expected_pages"] = expected_pages
     pdf_target = out / (pptx.stem + ".pdf")
+    # Never let previews from a previous run of a DIFFERENT deck version pass:
+    # clear the parts this exporter owns before starting.
+    if pdf_target.is_file():
+        pdf_target.unlink()
+    for stale in out.glob("slide-*.png"):
+        if re.fullmatch(r"slide-\d+(-\d+)?\.png", stale.name):
+            stale.unlink()
     libreoffice = shutil.which("libreoffice") or shutil.which("soffice")
     pdftoppm = shutil.which("pdftoppm")
     with tempfile.TemporaryDirectory(prefix="exportoffice_") as td:
@@ -106,7 +123,8 @@ def export_deck(pptx_path, outdir, dpi=120, timeout=300, report_path=None) -> di
                 else:
                     shutil.copy2(staged_pdf, pdf_target)
                     report["pdf"].update({"ok": True, "path": str(pdf_target),
-                                          "bytes": pdf_target.stat().st_size})
+                                          "bytes": pdf_target.stat().st_size,
+                                          "sha256": sha256_file(pdf_target)})
         if report["pdf"]["ok"]:
             if not pdftoppm:
                 report["errors"].append("pdftoppm unavailable; real PDF exists but PNG previews are missing")
@@ -138,15 +156,23 @@ def export_deck(pptx_path, outdir, dpi=120, timeout=300, report_path=None) -> di
                         staged_pngs = []
                     if staged_pngs:
                         final_paths = []
+                        png_hashes = {}
                         for staged in staged_pngs:
                             target = out / staged.name
                             shutil.copy2(staged, target)
                             final_paths.append(str(target))
+                            png_hashes[str(target)] = sha256_file(target)
                         # Remove only stale previews owned by this naming convention.
                         for old in out.glob("slide-*.png"):
-                            if str(old) not in final_paths and re.fullmatch(r"slide-\d+\.png", old.name):
+                            if str(old) not in final_paths and re.fullmatch(r"slide-\d+(-\d+)?\.png", old.name):
                                 old.unlink()
-                        report["png"].update({"ok": True, "paths": final_paths, "dimensions": dimensions})
+                        report["png"].update({"ok": True, "paths": final_paths, "dimensions": dimensions,
+                                              "sha256": png_hashes})
+    if report["pdf"]["ok"]:
+        after = sha256_file(pptx)
+        if after != report["pptx_sha256"]:
+            report["warnings"].append("PPTX changed during export; previews may not match final bytes — re-export")
+    report["exported_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     if report["pdf"]["ok"] and report["png"]["ok"]:
         report["status"] = "success"
         report["ok"] = True

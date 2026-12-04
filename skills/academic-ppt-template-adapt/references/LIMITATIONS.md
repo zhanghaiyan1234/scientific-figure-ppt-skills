@@ -31,11 +31,13 @@ final previews.
   necessarily the entire ZIP package or core metadata. Adding/deleting/reordering
   pages and edit-time arbitrary XML/theme rewrites need an explicit redesign
   workflow, not a false claim of local editing.
-* `resultkit.py` accepts mapping/list forms of the runtime contract. Unknown
-  requirement-valued fields are preserved verbatim and marked as contract
-  text instead of being misrepresented as newly generated values. Provide
-  their actual values in
-  `summary.json` where a human can determine them.
+* `resultkit.py` accepts mapping/list forms of the runtime contract. A contract
+  key without an actual value remains present with JSON `null`; its requirement
+  stays in `contract_specification`, and the key is listed as unresolved. A
+  copied requirement sentence is treated the same way, never as a completed
+  value. Strict mode fails while any field is unresolved. Provide actual values
+  in `summary.json` where a human can determine them. Case-ID mismatches fail,
+  and artifact/summary metadata is preserved without certifying its semantics.
 
 An inability to complete an exact requested representation is a visible partial
 result, never an invitation to fabricate scientific facts or output artifacts.

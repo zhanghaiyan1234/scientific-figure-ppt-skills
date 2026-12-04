@@ -11,24 +11,28 @@ controls and outputs as stated in the source. Preserve engineering meaning and
 requested apparatus structure, not generic laboratory clip-art.
 
 
-## Mandatory case checklist (do these, in order)
+## Completion contract
 
-1. Finish the full pipeline for this case within the 64-request/900-second
-   budget: read each source once, render once, validate once; fix by editing
-   the IR/patch, never by blind re-reading or re-rendering.
-2. Extract **every** named entity, state, relation (with its direction),
-   numeric annotation, unit and group from the source into a ledger with
-   page/quote for each; the IR must contain only ledger items, and no ledger
-   item may be missing from the IR. Check this twice: before rendering and
-   again before delivery.
-3. Read the `output_contract` in `/input/case.json` and `/input/task.md` and
-   fill **every** required field in the final `result.json`; give honest
-   explicit values — never omit a key, never invent a value.
-4. Render real SVG + PNG + PDF, resolve every validation error, then open the
-   actual PNG once at full size: legible labels, correct directions and
-   endpoints, no overlaps, orphan edges or missing groups.
-5. If something cannot be completed, deliver the real partial artifacts and
-   state exactly what is missing; never fabricate a replacement.
+1. Scope coverage to the requested apparatus or route. Write `coverage.json`
+   with `required`, `included` and `excluded` lists. Include every component,
+   port, connection, stage, branch, direction, control, annotation and unit in
+   the requested experimental chain. Each included item has `{doc/path,
+   locator, quote}`; each exclusion has a reason. Do not turn the whole methods
+   section into an unreadable diagram or omit a required branch for aesthetics.
+2. Check the ledger against the IR in both directions before rendering and
+   again before delivery. Check every `output_contract` field against the final
+   result. Requirement prose is not an answer: unresolved values stay `null`
+   with explicit status and remaining work.
+3. Read each source once, make one draft render, then apply targeted IR/patch
+   corrections and render the corrected final figure. Avoid blind unchanged
+   reruns. Reserve at least 120 seconds for final export, validation and
+   packaging within the 900-second/64-request budget.
+4. Custom `add_svg` geometry must appear in the actual preview; an IR-only
+   fallback is not a faithful preview of custom geometry. Success requires
+   editable SVG, truthful final PNG/PDF, hardware/route ledger and final-artifact
+   validation. `references/ENGINE_CHECKS.md` records tested behavior;
+   `tests/smoke_test.py` is synthetic development regression, not an official
+   case or runtime prerequisite.
 
 ## Required resources
 

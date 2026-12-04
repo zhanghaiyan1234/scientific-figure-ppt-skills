@@ -176,6 +176,24 @@ def actual_pptx_checks(pptx, spec, inspection, problems, warnings):
             actual_title = slide.shapes.title.text if slide.shapes.title is not None else ""
             if actual_title != expected_title:
                 problems.append(f"slide {i}: title differs from spec (for adapted decks, supply the adapted spec)")
+            # Visible body/caption content from the spec must actually exist on the slide.
+            slide_text = normalized_text("\n".join(s.text for s in slide.shapes
+                                                   if getattr(s, "has_text_frame", False)))
+            body_items = slides[i - 1].get("body") or []
+            if isinstance(body_items, str):
+                body_items = [body_items]
+            for item in list(body_items) + [x for slot in (slides[i - 1].get("bodies") or [])
+                                            if isinstance(slot, dict) for x in (slot.get("body") or [])]:
+                text = item.get("text") if isinstance(item, dict) else str(item)
+                if text and normalized_text(str(text)).strip() not in slide_text:
+                    problems.append(f"slide {i}: spec body text missing from actual slide: {str(text)[:60]!r}")
+            cap = slides[i - 1].get("caption")
+            if not cap and isinstance(slides[i - 1].get("image"), dict):
+                cap = slides[i - 1]["image"].get("caption")
+            if not cap and isinstance(slides[i - 1].get("chart"), dict):
+                cap = slides[i - 1]["chart"].get("caption")
+            if cap and normalized_text(str(cap)).strip() not in slide_text:
+                problems.append(f"slide {i}: spec caption missing from actual slide: {str(cap)[:60]!r}")
         for shape in slide.shapes:
             if shape.left < -1000 or shape.top < -1000 or shape.left + shape.width > prs.slide_width + 1000 or shape.top + shape.height > prs.slide_height + 1000:
                 warnings.append(f"slide {i}: shape {shape.name} extends outside slide bounds; inspect preview for clipping")
@@ -226,6 +244,49 @@ def _safe_notes(slide):
     return tf.text if tf is not None else ""
 
 
+def layout_inheritance_checks(pptx, spec, mapping, template, problems, warnings):
+    """Every actual slide must inherit a REAL selected template layout part."""
+    prs = Presentation(str(pptx))
+    actual = []
+    for i, slide in enumerate(prs.slides, 1):
+        try:
+            part = str(slide.slide_layout.part.partname).lstrip("/")
+        except Exception:
+            part = None
+        actual.append({"slide_index": i, "layout_part": part, "layout_name": slide.slide_layout.name})
+    if not template:
+        warnings.append("no spec.template: layout inheritance cannot be verified against a real template")
+        return actual
+    tpl_prs = Presentation(str(template))
+    template_parts_set = set()
+    for master in tpl_prs.slide_masters:
+        for layout in master.slide_layouts:
+            template_parts_set.add(str(layout.part.partname).lstrip("/"))
+    records = (mapping or {}).get("slides") or []
+    by_index = {}
+    for rec in records:
+        if isinstance(rec, dict):
+            by_index[rec.get("slide_index")] = rec
+    for entry in actual:
+        i = entry["slide_index"]
+        if entry["layout_part"] not in template_parts_set:
+            problems.append(f"slide {i}: actual layout part {entry['layout_part']!r} is not any layout of the "
+                            "supplied template (orphan/default inheritance, e.g. python-pptx stock layout)")
+        rec = by_index.get(i) or {}
+        lay = rec.get("layout") or {}
+        selected = lay.get("layout_part") or lay.get("layout_partname")
+        if selected and selected != entry["layout_part"]:
+            problems.append(f"slide {i}: evidence map selected layout part {selected!r} but actual slide "
+                            f"inherits {entry['layout_part']!r}")
+        elif not selected and lay:
+            warnings.append(f"slide {i}: evidence layout record lacks layout_part identity; cannot tie the "
+                            "record to the actual inheritance chain")
+        if lay.get("fallback"):
+            problems.append(f"slide {i}: layout resolution recorded fallback={lay!r}; exact layout_name/"
+                            "layout_index/layout_part is required for template adaptation")
+    return actual
+
+
 def preview_checks(pptx, export_report_path, pdf_path, preview_dir, problems, warnings):
     report = None
     if export_report_path:
@@ -240,8 +301,24 @@ def preview_checks(pptx, export_report_path, pdf_path, preview_dir, problems, wa
             return None
         if report.get("status") != "success" or not report.get("pdf", {}).get("ok") or not report.get("png", {}).get("ok"):
             problems.append(f"export status is not success: {report.get('status')}")
+        # The export must be for THIS exact deck bytes: stale previews from an
+        # earlier version must never validate a newer PPTX.
+        reported_sha = report.get("pptx_sha256")
+        actual_sha = sha256_file(pptx)
+        if not reported_sha:
+            problems.append("export report lacks pptx_sha256; cannot bind previews to this deck version — re-export")
+        elif reported_sha != actual_sha:
+            problems.append(f"export report pptx_sha256 {reported_sha} != actual PPTX {actual_sha}; previews are "
+                            "stale for this deck version")
+        reported_pptx = report.get("pptx")
+        if reported_pptx and Path(reported_pptx).resolve() != Path(pptx).resolve():
+            warnings.append(f"export report names a different pptx path: {reported_pptx}")
         pdf = report.get("pdf", {}).get("path")
         pngs = report.get("png", {}).get("paths") or []
+        png_hashes = report.get("png", {}).get("sha256") or {}
+        for p, h in png_hashes.items():
+            if Path(p).is_file() and sha256_file(p) != h:
+                problems.append(f"preview changed after export (hash mismatch): {p}")
     else:
         pdf = str(pdf_path) if pdf_path else None
         pngs = sorted(str(p) for p in Path(preview_dir).glob("slide-*.png")) if preview_dir else []
@@ -265,6 +342,9 @@ def preview_checks(pptx, export_report_path, pdf_path, preview_dir, problems, wa
     if not pngs:
         problems.append("PNG previews missing")
     for path in pngs:
+        if not Path(path).is_file():
+            problems.append(f"reported preview absent: {path}")
+            continue
         try:
             from PIL import Image
             with Image.open(path) as im:
@@ -287,6 +367,9 @@ def validate(spec_path, pptx_path, evidence_path=None, export_report_path=None,
     except DeckKitError as exc:
         request = None
         problems.append(str(exc))
+    if not spec.get("template") and not spec.get("allow_missing_template"):
+        problems.append("spec.template missing without allow_missing_template:true; this is not a template "
+                        "adaptation workflow deck")
     inspection = inspect_deck(pptx_path)
     slides = all_slides(spec)
     fit = actual_pptx_checks(pptx_path, spec, inspection, problems, warnings)
@@ -317,6 +400,25 @@ def validate(spec_path, pptx_path, evidence_path=None, export_report_path=None,
                     problems.append(f"evidence map slide {i}: evidence lacks doc or locator")
         if mapping.get("sha256") and mapping["sha256"] != inspection["sha256"]:
             problems.append("evidence map SHA256 does not match actual PPTX")
+        adaptation = mapping.get("adaptation") or {}
+        edited_slides = set()
+        for index in (adaptation.get("edited_slides") or []):
+            try:
+                edited_slides.add(int(index))
+            except (TypeError, ValueError):
+                pass
+        for i, slide in enumerate(inspection["slides"], 1):
+            rec = by_index.get(i)
+            if not rec or not rec.get("content_sha256") or not slide.get("content_sha256"):
+                continue
+            if i in edited_slides and rec["content_sha256"] != slide["content_sha256"]:
+                warnings.append(f"slide {i}: evidence content hash predates a later local edit; re-audit the map")
+                continue
+            if rec["content_sha256"] != slide["content_sha256"]:
+                problems.append(f"slide {i}: visible/notes content differs from evidence map record (spec/"
+                                "adaptation must be re-recorded, not patched post hoc)")
+    actual_layouts = layout_inheritance_checks(pptx_path, spec, mapping, spec.get("template"),
+                                               problems, warnings)
 
     template = spec.get("template")
     if template:
@@ -364,6 +466,7 @@ def validate(spec_path, pptx_path, evidence_path=None, export_report_path=None,
     return {"ok": not problems, "status": "pass" if not problems and not warnings else
             ("pass_with_warnings" if not problems else "fail"),
             "pptx": str(pptx_path), "sha256": inspection["sha256"], "request": request,
+            "layout_inheritance": actual_layouts,
             "problems": problems, "warnings": warnings, "numeric_grounding": numeric,
             "text_fit_estimates": fit, "evidence_map": str(ev_path) if mapping else None,
             "preview_report_present": export_report is not None,

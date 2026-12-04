@@ -12,7 +12,7 @@ facts, and provide claims, evidence, notes, and uncertainty records in JSON.
 - `validateppt.py`: mechanical structure, provenance, numeric-string, template,
   readability, font/crop, and render checks.
 - `exportoffice.py`: isolated LibreOffice PDF export and `pdftoppm` PNG previews.
-- Engine development was independently checked with a synthetic fixture outside the skill bundle; no case answers are packaged.
+- `tests/smoke_test.py`: synthetic regression tests using a real temporary template and built PPTX; no case answers are packaged. See `ENGINE_CHECKS.md` for the executed scope and boundaries.
 
 Requires `python-pptx` and Pillow. Rendering requires LibreOffice (`libreoffice`
 or `soffice`) and `pdftoppm`; `pdfinfo`, `pdftotext`, and `fc-match` enable extra
@@ -29,10 +29,11 @@ python validateppt.py --spec deck.json --pptx output/talk.pptx \
   --export-report output/export_report.json --out output/validation.json
 ```
 
-A build writes `talk_evidence.json`, including one record per page, resolved
-layout name/index, claim, evidence, notes status, image hash/caption, native
-chart data snapshot, fitting decisions, change records, request timing, and
-uncertainty. By default it also writes rollback snapshots under
+A build writes `talk_evidence.json` (schema version 3), including one record per
+page, requested/resolved layout name/index and layout part, saved-PPTX
+`layout_binding` evidence, claim, evidence, notes/content hashes, image
+hash/caption target, native chart data snapshot, fitting decisions, change
+records, request timing, and uncertainty. By default the CLI also writes rollback snapshots under
 `.talk.deckkit_versions/`. Use `--no-version` only when storage policy forbids
 snapshots.
 
@@ -124,11 +125,24 @@ missing allocations are warned, and allocated time cannot exceed `time_min`.
 
 `layout` is a logical alias (`title`, `section`, `content`, `two_content`,
 `comparison`, `title_only`, `picture`, `blank`). Prefer `layout_name` for an exact
-custom template slot or `layout_index` for a known inspected slot. Layout
-fallbacks are recorded. Template example slides are removed without discarding
-masters/layouts/themes. Font family/color and placeholder styling remain
-attached to the template; local size changes are used only for fitting body,
-long titles, subtitles, and captions.
+custom template slot, `layout_index` for a known inspected slot, or
+`layout_part` for a stable package-part identity. Exact selector precedence is
+`layout_part` > `layout_name` > `layout_index`; `layout_master_index` scopes a
+name/index when masters contain duplicate names. Explicit JSON `null` for
+`layout_name`/`layout_index` means unspecified, not index zero. Ambiguous exact
+names and invalid indexes fail rather than guessing. Alias/default fallbacks are
+recorded and rejected by template-inheritance validation. Template example
+slides are removed without discarding masters/layouts/themes.
+
+For comparison/two-content slots, `bodies` is a non-empty list of
+`{"placeholder_idx": 1, "body": [...]}` objects and is mutually exclusive with
+`body`; every requested real slot must exist. `caption_placeholder_idx` can
+select a caption slot explicitly. Otherwise the builder avoids slots already
+used for text/visual geometry and uses a suitable remaining placeholder when
+one exists, or a contained figure plus editable caption textbox when none does.
+Charts use the same single-caption rule. Font family/color and placeholder
+styling remain attached to the template; local size changes are used only for
+explicit sizing or fitting body, long titles, subtitles, and captions.
 
 ### Source and chart boundaries
 
@@ -146,9 +160,14 @@ long titles, subtitles, and captions.
   editable caption. An image and native chart are mutually exclusive per slide.
 - Content too long for the readable minimum causes an error requiring a human
   to shorten or split it. The builder never indefinitely shrinks CJK text.
-- Long body text defaults to 18 pt with a 16 pt minimum (absolute minimum 14).
-  Titles default to a conservative 44 pt fitting estimate with a 20 pt minimum;
-  captions never go below 10 pt. Estimates do not guarantee renderer parity.
+- With `font_size: null` or omitted, body runs and paragraph spacing remain
+  inherited when they fit an 18 pt **estimation assumption**; the builder does
+  not unconditionally write 18 pt or 4 pt spacing. If that estimate overflows,
+  local size/4 pt spacing overrides are applied down to the 16 pt default
+  minimum (absolute minimum 14). An explicit numeric `font_size` requests local
+  sizing. Titles use a conservative 44 pt fitting estimate with a 20 pt minimum;
+  captions never go below 10 pt. python-pptx does not expose every effective
+  inherited value, so these are estimates and do not guarantee renderer parity.
 
 For numeric grounding, validation compares displayed numeric tokens with
 available text from evidence quotes, `source_text`, `source_text_path`, or
@@ -195,10 +214,15 @@ python deckkit.py diff original.pptx adapted.pptx --json adapt_diff.json
 ```
 
 Allowed local fields are title, body, notes, caption/image replacement, claim,
-evidence, minutes, uncertainty, and fit/placeholder selectors. A replacement
-image targets the first picture unless `shape_name` is supplied. Slide addition,
-deletion, reordering, arbitrary layout restructuring, and global redesign are
-intentionally rejected. Existing figure parts on unedited pages are retained.
+evidence, minutes, uncertainty, and fit/placeholder selectors. A caption-only
+edit updates the evidence-bound caption object (including a chart caption) and
+fails if no unambiguous object exists; it is not silently ignored. A replacement
+image targets the first picture unless `shape_name` is supplied and reuses the
+evidence-bound caption target. `caption_shape_name` inside an image object or
+`caption_placeholder_idx` can disambiguate externally authored decks. Slide
+addition, deletion, reordering, arbitrary layout restructuring, and global
+redesign are intentionally rejected. Existing figure parts on unedited pages
+are retained.
 
 After saving, the adapter restores original raw `ppt/slides/slideN.xml`, their
 relationships, and associated notes parts for every unedited page, then compares
@@ -223,7 +247,8 @@ python deckkit.py diff original.pptx adapted.pptx
 `inspect` exposes per-slide text/notes/placeholders/pictures and XML hashes,
 master/layout placeholder inventories, theme part hashes/typefaces, slide
 count, notes counts, and whole-file SHA256. `diff` reports added/removed/changed
-pages, text/notes/layout/picture changes, and theme equality. Each version holds
+pages, text/notes/layout/picture changes, and theme equality. Notes-only edits
+count as changed pages and are labelled `notes_only`. Each version holds
 `deck.pptx`, its evidence map when present, and metadata. Rollback first backs
 up the current state, then restores the requested PPTX and evidence map.
 
@@ -233,8 +258,11 @@ LibreOffice uses an isolated temporary profile, timeout, captured diagnostics,
 staging, PDF signature/page checks, and an expected PPTX page count. PNGs are
 created only from the real PDF using `pdftoppm`, then decoded and counted.
 `export_report.json` is `success`, `partial` (real PDF exists but previews fail),
-or `failed`; no simulated Pillow slide is passed off as an Office render.
-Exit status is 0 only for full success unless `--allow-partial` is explicit.
+or `failed`; no simulated Pillow slide is passed off as an Office render. The
+report records input `pptx_sha256` plus PDF/PNG hashes. Validation rejects a
+report without that input hash or whose hash differs from the PPTX being
+validated, so stale previews cannot validate a newer deck. Exit status is 0 only
+for full success unless `--allow-partial` is explicit.
 
 Validation fails for structural/request/evidence/preview problems and reports
 separate warnings for estimated overflow, crop, out-of-bounds shapes, font
@@ -245,19 +273,25 @@ export report. A final deck should have both real PDF and one PNG per slide.
 
 ## Development verification
 
-The engine was tested outside these runtime resources using an explicitly
-synthetic six-slide fixture with no scientific claims: template/layout and notes
-inheritance, a native chart, uncropped image placement, real PDF/PNG export, local
-adaptation, byte-comparable unedited slides, diff/version/rollback and readable-
-minimum overflow rejection. These checks do not certify your paper's scientific
-narrative or any specific supplied template. Inspect every generated PNG in
-addition to running the applicable mechanical checks.
+Run `python tests/smoke_test.py` from the skill root. The suite creates temporary
+synthetic templates, PPTX files, figures and contracts, and removes them after
+each test. With python-pptx, Pillow, LibreOffice and pdftoppm installed it
+exercises real PPTX building, saved layout bindings, inherited typography,
+placeholder captions and edits, notes-only diffs, PDF/PNG export and stale-report
+rejection, plus resultkit strict/non-strict contracts. Missing optional runtime
+programs produce explicit skipped/BLOCKED tests rather than imitated artifacts.
+See `ENGINE_CHECKS.md` for the latest local run. These checks do not certify a
+paper's scientific narrative or any arbitrary supplied template. Inspect every
+generated PNG in addition to running the applicable mechanical checks.
 
 ## Known limits
 
 - python-pptx cannot calculate PowerPoint's final line breaking or detect every
   inherited font/line-spacing rule. LibreOffice may reflow differently from
   Microsoft PowerPoint; preview warnings are prompts for visual review.
+- Caption identity is reliable for deckkit evidence-bound captions. For an
+  externally authored deck without target/text evidence, prefix/geometry
+  heuristics can be ambiguous; supply a caption selector and inspect the edit.
 - Validation checks traceability and literal numeric strings, not whether a
   quote entails a claim or whether the experiment is valid.
 - Raw unedited-slide preservation applies to slide/notes parts. Changing theme,

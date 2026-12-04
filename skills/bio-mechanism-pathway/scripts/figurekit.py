@@ -25,7 +25,7 @@ IR essentials (coordinates are top-left SVG coordinates)::
              "source":{"path":"paper.pdf","page":4,"quote":"..."}}],
    "legend":"auto"}
 
-Relations: activation, inhibition, binding, modification, transport,
+Relations: activation, inhibition, binding, association, modification, transport,
 containment, flow and sequence.  Positive/negative, contains and conversion
 are explicit aliases.  Optional edge fields: route (straight/orthogonal/curved),
 source_port/target_port (side name, named entity port, or {x,y}), label_offset
@@ -120,7 +120,10 @@ def _fmt(value):
 
 
 def _esc(value):
-    return html.escape(str(value if value is not None else ""), quote=True)
+    # Character references preserve newlines/tabs in XML attributes; literal
+    # newlines would otherwise be normalized to spaces by compliant parsers.
+    return (html.escape(str(value if value is not None else ""), quote=True)
+            .replace("\r","&#13;").replace("\n","&#10;").replace("\t","&#9;"))
 
 
 def _safe_id(value):
@@ -137,6 +140,7 @@ RELATIONS = {
     "activation":  {"color": "#c0392b", "end": "arrow", "start": "none", "dash": "", "directed": True},
     "inhibition":  {"color": "#1f4e79", "end": "bar", "start": "none", "dash": "", "directed": True},
     "binding":     {"color": "#4d4d4d", "end": "none", "start": "none", "dash": "", "directed": False},
+    "association": {"color": "#5d6d7e", "end": "none", "start": "none", "dash": "", "directed": False},
     "modification": {"color": "#7d3c98", "end": "arrow", "start": "none", "dash": "7 4", "directed": True},
     "transport":   {"color": "#16805a", "end": "open", "start": "none", "dash": "", "directed": True},
     "containment": {"color": "#666666", "end": "none", "start": "diamond", "dash": "3 3", "directed": True},
@@ -146,7 +150,7 @@ RELATIONS = {
 ALIASES = {
     "positive": "activation", "causal": "activation", "activates": "activation",
     "negative": "inhibition", "barrier": "inhibition", "inhibits": "inhibition",
-    "complex": "binding", "association": "binding", "binds": "binding",
+    "complex": "binding", "binds": "binding", "associates": "association",
     "phosphorylation": "modification", "modifies": "modification",
     "translocation": "transport", "transports": "transport",
     "contains": "containment", "contains_": "containment",
@@ -955,6 +959,72 @@ def render_svg(ir):
     return SVGRenderer(ir).render()
 
 
+def svg_fallback_support(svg_path, ir):
+    """Report whether IR-only preview geometry represents the actual SVG.
+
+    The comparison ignores non-graphical metadata and unreferenced, stale marker
+    definitions left by targeted edits.  Referenced markers and every visible
+    element/attribute remain significant, so add_svg and foreign local edits
+    cannot be silently replaced by an IR-only rendering.
+    """
+    try:
+        resolved = resolve_ir(ir)
+        actual = ET.parse(svg_path).getroot()
+        expected = ET.fromstring(render_svg(resolved))
+    except Exception as exc:
+        return {"supported": False, "reasons": [f"cannot compare SVG with resolved IR: {type(exc).__name__}: {exc}"]}
+
+    def local(element):
+        return element.tag.rsplit("}", 1)[-1] if isinstance(element.tag, str) else "comment"
+
+    def visible(element):
+        return local(element) not in {"metadata", "defs"}
+
+    def fingerprint(element, include_defs=False):
+        if not include_defs and not visible(element):
+            return None
+        # Empty layers are an editing serialization detail, not drawn geometry.
+        if local(element) == "g" and (element.get("id") or "").startswith("layer:"):
+            if not list(element) and not (element.text or "").strip():
+                return None
+        children = [fingerprint(child, include_defs) for child in list(element)]
+        return (element.tag, tuple(sorted(element.attrib.items())),
+                (element.text or "").strip(), tuple(c for c in children if c is not None))
+
+    def referenced_markers(root):
+        references = set()
+        def walk(element):
+            if not visible(element):
+                return
+            for value in element.attrib.values():
+                references.update(re.findall(r"url\(#([^\)]+)\)", value))
+            for child in list(element):
+                walk(child)
+        walk(root)
+        definitions = {e.get("id"): e for defs in root.findall(_q("defs")) for e in list(defs) if e.get("id")}
+        missing = sorted(references - definitions.keys())
+        markers = sorted((ident, fingerprint(definitions[ident], True))
+                         for ident in references if ident in definitions)
+        return markers, missing
+
+    reasons = []
+    actual_fingerprint = fingerprint(actual)
+    expected_fingerprint = fingerprint(expected)
+    if actual_fingerprint != expected_fingerprint:
+        reasons.append("visible SVG geometry/text/attributes differ from the resolved IR rendering")
+    actual_markers, actual_missing = referenced_markers(actual)
+    expected_markers, expected_missing = referenced_markers(expected)
+    if actual_markers != expected_markers:
+        reasons.append("referenced SVG marker definitions differ from the resolved IR rendering")
+    for ident in actual_missing + expected_missing:
+        reasons.append(f"referenced marker definition is missing: {ident}")
+    payload = {"supported": not reasons, "reasons": reasons}
+    if reasons:
+        payload["actual_graphic_sha256"] = _sha_bytes(repr(actual_fingerprint).encode())
+        payload["expected_graphic_sha256"] = _sha_bytes(repr(expected_fingerprint).encode())
+    return payload
+
+
 def _mpl_color(value):
     return value or "#333333"
 
@@ -1134,6 +1204,21 @@ def _remove_element(root,element):
     return False
 
 
+def _set_foreign_text(text, value):
+    """Replace all prior text children, retaining the text element's styling."""
+    for child in list(text):
+        text.remove(child)
+    lines = str(value).split("\n")
+    text.text = lines[0] if len(lines) == 1 else None
+    if len(lines) > 1:
+        for index, line in enumerate(lines):
+            attributes = {"x": text.get("x", "0")}
+            if index:
+                attributes["dy"] = "1.25em"
+            span = ET.SubElement(text, _q("tspan"), attributes)
+            span.text = line
+
+
 def _sync_ir_fragments(root,ir,node_ids=(),edge_ids=(),group_ids=()):
     """Replace only affected self-generated groups; all other subtrees stay intact."""
     renderer=SVGRenderer(ir)
@@ -1186,7 +1271,7 @@ def edit_svg(svg_path,patch,out_path,png=None,pdf=None,audit_path=None,dpi=300):
     if not isinstance(operations,list) or not operations:raise FigureError("edit patch requires a non-empty operations array")
     ir=_metadata_json(root,"figurekit:ir")
     touched=set();changes=[];fallback_ir=copy.deepcopy(ir)
-    original_relation_signature=[(e["id"],e.get("kind"),e.get("color")) for e in (ir or {}).get("edges",[])] if ir is not None else []
+    original_relation_signature=[(e["id"],*_edge_legend_signature(e)) for e in (ir or {}).get("edges",[])] if ir is not None else []
     geometry_revision=False
     for index,op in enumerate(operations):
         if not isinstance(op,dict):raise FigureError(f"operation {index} is not an object")
@@ -1197,22 +1282,38 @@ def edit_svg(svg_path,patch,out_path,png=None,pdf=None,audit_path=None,dpi=300):
             element=_maybe_find(root,target)
             before=ET.tostring(element,encoding="unicode") if element is not None else None
         if action in {"set_text","update_text"}:
-            element=_find(root,target);texts=[x for x in element.iter() if x.tag.rsplit("}",1)[-1]=="text"]
-            if element.tag.rsplit("}",1)[-1]=="text":texts=[element]
-            if not texts:raise FigureError(f"{target} contains no editable text")
-            text_index=int(op.get("text_index",0))
-            if text_index>=len(texts):raise FigureError(f"text_index out of range for {target}")
-            text=texts[text_index]
-            for child in list(text):text.remove(child)
-            text.text=str(op.get("text",""));touched.add(element.get("id"))
+            element=_find(root,target)
+            value=str(op.get("text",""))
+            semantic_node=None
             if ir is not None:
-                rawid=target.split(":",1)[1] if ":" in target else target
-                for n in ir["entities"]:
-                    if target==f"node:{n['id']}":n["label"]=str(op.get("text",""))
-                for e in ir["edges"]:
-                    if target==f"edge:{e['id']}":e["label"]=str(op.get("text",""))
-                if target=="figure-title":ir["title"]=str(op.get("text",""))
-                fallback_ir=resolve_ir(ir)
+                if target.startswith("node:"):
+                    semantic_node=target.split(":",1)[1]
+                else:
+                    match=re.fullmatch(r"entity-label:(.+):\d+",target)
+                    if match:semantic_node=match.group(1)
+            node=next((n for n in (ir or {}).get("entities",[]) if n["id"]==semantic_node),None)
+            if node is not None:
+                # Regenerate every label line and its data-label together; editing
+                # only the first <text> used to leave stale visible lines behind.
+                node["label"]=value
+                resolved=resolve_ir(ir)
+                affected=_sync_ir_fragments(root,resolved,[node["id"]])
+                touched.add(f"node:{node['id']}")
+                touched.update(f"edge:{eid}" for eid in affected)
+                fallback_ir=resolved
+            else:
+                texts=[x for x in element.iter() if x.tag.rsplit("}",1)[-1]=="text"]
+                if element.tag.rsplit("}",1)[-1]=="text":texts=[element]
+                if not texts:raise FigureError(f"{target} contains no editable text")
+                text_index=int(op.get("text_index",0))
+                if text_index<0 or text_index>=len(texts):raise FigureError(f"text_index out of range for {target}")
+                _set_foreign_text(texts[text_index],value)
+                touched.add(element.get("id"))
+                if ir is not None:
+                    for edge in ir["edges"]:
+                        if target==f"edge:{edge['id']}":edge["label"]=value
+                    if target=="figure-title":ir["title"]=value
+                    fallback_ir=resolve_ir(ir)
         elif action in {"set_attr","set_attributes","set_style"}:
             element=_find(root,target)
             attributes=dict(op.get("attributes",{}))
@@ -1350,12 +1451,13 @@ def edit_svg(svg_path,patch,out_path,png=None,pdf=None,audit_path=None,dpi=300):
             if background is not None:
                 background.set("width",_fmt(fallback_ir["canvas"]["width_px"]));background.set("height",_fmt(fallback_ir["canvas"]["height_px"]))
                 touched.add("canvas-background")
-        final_relation_signature=[(e["id"],e.get("kind"),e.get("color")) for e in fallback_ir["edges"]]
+        final_relation_signature=[(e["id"],*_edge_legend_signature(e)) for e in fallback_ir["edges"]]
         renderer=SVGRenderer(fallback_ir)
-        if final_relation_signature!=original_relation_signature:
+        if fallback_ir.get("legend_mode")=="auto" or final_relation_signature!=original_relation_signature:
             old_layer=_maybe_find(root,"layer:legend")
             if old_layer is not None:
-                touched.update(e.get("id") for e in old_layer.iter() if e.get("id"));old_layer.clear()
+                touched.update(e.get("id") for e in old_layer.iter() if e.get("id"))
+                for child in list(old_layer):old_layer.remove(child)  # preserve id/class attributes
             else:
                 old_layer=ET.Element(_q("g"),{"id":"layer:legend","class":"layer"});root.append(old_layer)
             for fragment in renderer.legend_elements():
@@ -1445,6 +1547,11 @@ def main(argv=None):
         print(json.dumps(result,ensure_ascii=False,indent=2,sort_keys=True))
     except (FigureError,OSError,ET.ParseError,json.JSONDecodeError) as exc:
         print(json.dumps({"status":"failed","error":str(exc),"scientific_truth_certified":False},ensure_ascii=False),file=sys.stderr)
+        return 2
+    exports=result.get("exports")
+    if isinstance(exports,dict) and exports.get("requested") and not exports.get("ok"):
+        # SVG/audit remain available as honest partial output, but the command
+        # must not report overall success when a requested preview is incomplete.
         return 2
     return 0
 

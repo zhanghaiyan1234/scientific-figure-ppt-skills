@@ -11,24 +11,27 @@ system and requested create/edit operation, export real PNG/PDF, and retain an
 element-level provenance/change trail.
 
 
-## Mandatory case checklist (do these, in order)
+## Completion contract
 
-1. Finish the full pipeline for this case within the 64-request/900-second
-   budget: read each source once, render once, validate once; fix by editing
-   the IR/patch, never by blind re-reading or re-rendering.
-2. Extract **every** named entity, state, relation (with its direction),
-   numeric annotation, unit and group from the source into a ledger with
-   page/quote for each; the IR must contain only ledger items, and no ledger
-   item may be missing from the IR. Check this twice: before rendering and
-   again before delivery.
-3. Read the `output_contract` in `/input/case.json` and `/input/task.md` and
-   fill **every** required field in the final `result.json`; give honest
-   explicit values — never omit a key, never invent a value.
-4. Render real SVG + PNG + PDF, resolve every validation error, then open the
-   actual PNG once at full size: legible labels, correct directions and
-   endpoints, no overlaps, orphan edges or missing groups.
-5. If something cannot be completed, deliver the real partial artifacts and
-   state exactly what is missing; never fabricate a replacement.
+1. Scope coverage to the requested figure, not the whole paper. Write
+   `coverage.json` with `required`, `included` and `excluded` lists. Include
+   every task-required entity, relation, direction, group, label, numeric
+   annotation and unit, plus everything needed for the selected source-supported
+   chain. Each included item has `{doc/path, locator, quote}`; each exclusion
+   has a reason. Irrelevant paper content is excluded, not silently dropped.
+2. Check the ledger against the IR in both directions before rendering and
+   again before delivery. Check every `output_contract` field against the final
+   result. Requirement prose is not an answer: unresolved values stay `null`
+   with explicit status and remaining work.
+3. Read each source once, make one draft render, then apply targeted IR/patch
+   corrections and render the corrected final figure. Avoid blind unchanged
+   reruns. Reserve at least 120 seconds for final export, validation and
+   packaging within the 900-second/64-request budget.
+4. Success requires editable SVG, truthful final PNG/PDF, source mapping,
+   change records and validation of the final—not a stale draft—artifacts.
+   `references/ENGINE_CHECKS.md` records tested engine behavior;
+   `tests/smoke_test.py` is a synthetic development regression, not an official
+   case and not a runtime prerequisite.
 
 ## Required resources
 
