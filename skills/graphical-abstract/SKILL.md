@@ -5,89 +5,97 @@ description: Generate or locally edit evidence-bounded graphical abstracts that 
 
 # Graphical abstract
 
-Distil a primary research study into one legible **editable scientific visual
-summary**, rather than a collage of generic icons or a text-only poster. Keep
-the central claim bounded by the actual material, prioritize a single reading
-path and provide SVG, PNG/PDF and evidence mapping.
+Distil a primary study into one legible **editable scientific visual summary**,
+not a collage of generic icons or a text poster. The abstract is successful only
+if its **central claim is genuinely derived** from the material (every science
+object has a source quote) and it is **complete enough to convey the study**
+(problem/input, essential method or mechanism, finding, and bounded conclusion,
+with real directionality and qualifiers). Do not draw from memory or from a
+cover-style thumbnail alone.
 
-## Required resources
+## Budget and read-once discipline
 
-Read `references/EVIDENCE.md`, `references/FIGURE_SCHEMA.md`,
-`references/RUNTIME.md`, `references/VISUAL_QA.md` and
-`references/LIMITATIONS.md`. The compact shape/edge vocabulary and audit schema
-are shared with mechanism drawing, but visual economy and narrative focus are
-this task's distinct responsibility.
+Limits: 64 model requests, 900 s, 16,384 tokens per response. Read the actual
+article text **once and completely**; do not re-read a PDF or reference for
+every case. The IR schema below is self-contained; `references/*.md` are
+optional deep dives. Run one render and one validation per case; fix issues by
+editing the IR/patch, not by blind re-runs.
 
-## Quality bar
+## IR quick reference (self-contained)
 
-1. State one primary-source-supported take-home message internally before
-   drawing. If the source does not demonstrate causality, significance or a
-   magnitude, the abstract must not depict it as such.
-2. Reserve focus for the study's decisive problem/input, essential method or
-   mechanism, finding, and conclusion. Do not reproduce all study detail.
-   Use short source-grounded labels; never truncate a scientific name into an
-   ambiguous one merely to fit an icon.
-3. Maintain the actual experimental system, entity states, group comparison,
-   directionality and outcome qualifiers. A secondary `figure03` or cover-style
-   sample may guide composition only as requested, never supply biology or
-   quantitative data unsupported by the paper.
-4. No invented arrows, upward trends, bars, controls, p-values, sample counts,
-   confidence intervals or environmental icons. Use a real plotted subset
-   only if adequate source values, axes, labels and mapping exist. Otherwise
-   draw source-supported qualitative outcome and state its uncertainty.
-5. Every science object is traceable to a source; decorative/layout choices
-   are marked `layout_only` and must not alter scientific implication. SVG
-   remains editable on entities, relations, labels and legends; real previews
-   must be reviewed at intended thumbnail/abstract size.
+Write `abstract.json` directly. `entities` (alias `nodes`), `groups` (alias
+`compartments`) and `edges` (alias `relations`) are accepted. Each scientific
+element needs a `source` key naming an entry in `sources`; layout-only choices
+are marked `layout_only` and must not change scientific implication.
 
-## Workflow
-
-### 1. Read and choose the narrative
-
-Read `/input/case.json`, `/input/task.md`; identify intended journal/audience
-if supplied, target aspect/dimensions, named figure/edit, caption and output
-fields. Create `/app/work/<case_id>/` and inventory:
-
-```bash
-S=/skills/weekly-skill/scripts
-python3 "$S/material_probe.py" --root /input --outdir /app/work/<case_id>/material
+```json
+{
+  "schema": "figurekit.ir.v2",
+  "title": "One-sentence take-home claim",
+  "canvas": {"width_px": 1100, "height_px": 720, "auto_size": true,
+             "font_family": "Arial, Helvetica, sans-serif", "padding": 48},
+  "sources": {"paper": {"path": "material.pdf", "sha256": "hash",
+              "page": 7, "figure": "Figure 3", "quote": "verbatim evidence"}},
+  "entities": [
+    {"id": "system", "label": "Exact experimental system", "shape": "rounded", "source": "paper"},
+    {"id": "method", "label": "Exact essential method", "shape": "rect", "source": "paper"},
+    {"id": "finding", "label": "Source-qualified finding", "shape": "rounded", "source": "paper"},
+    {"id": "conclusion", "label": "Bounded conclusion", "shape": "rounded", "source": "paper"}
+  ],
+  "groups": [],
+  "edges": [
+    {"id": "r1", "from": "method", "to": "finding", "kind": "sequence", "route": "orthogonal", "source": "paper"}
+  ],
+  "legend": "auto",
+  "notes": [],
+  "uncertainty": []
+}
 ```
 
-Read the whole relevant article and examine original figures, especially the
-central methods/results/captions and limitations. Build a claim-evidence ledger
-for take-home finding and each candidate panel. Record the scientific source,
-location and whether each candidate is necessary to understand the abstract.
+Shapes: `rect`/`rectangle`, `rounded`, `ellipse`/`circle`, `diamond`, `hexagon`,
+`membrane`. Relation kinds: `activation`, `inhibition`, `binding`,
+`modification`, `transport`, `containment`, `flow`, `sequence`. Use
+`sequence`/`flow` for method direction and correct regulation semantics only
+when a mechanism is included. Route: `straight`, `orthogonal`, `curved`. Omit
+`x`/`y` to allow automatic layout. Use one left-to-right or clearly numbered
+reading path.
 
-Draft a short storyboard: `research problem/system -> critical operation or
-mechanism -> main finding -> bounded conclusion`. This is an available organizing
-scheme, not a licence to insert absent stages for comparison. For edits keep
-reference subject/read order unless explicitly asked to change it. Prefer one
-left-to-right or clearly numbered reading path and source-supported panel tags.
-No reference thumbnail collection with unrelated style/perspective.
+## Claim-bound complete extraction (do not skip)
 
-### 2. Fidelity before aesthetic refinement
+1. State the single take-home message internally, then verify the source
+   demonstrates it. If the source does not show causality, significance or a
+   magnitude, the abstract must not depict them.
 
-Write `figure.json` with actual elements, relationships, compartments/panels
-and source records. Use vector nodes for molecular/material systems, process
-blocks for operations, `sequence/flow` for method direction, and correct
-relationship semantics for regulation when a mechanism is included. Different
-outcome groups require source-backed group labels and a clear comparison;
-descriptive differences are not unrequested causal/quantitative marks.
+2. Run the inventory once and read the **actual article text page by page**:
 
-Use a consistent restrained palette, readable categorical contrast, editable
-symbols and minimum-size text. Any custom vector symbol through `add_svg`
-must be source-supported geometry and have a unique ID. Use rebuilt panels and
-simple aligned compositions rather than dozens of small captions. Hide no
-critical qualifiers just to make the abstract look clean; put alternatives and
-unsupported details in limitations instead of implying certainty.
+   ```bash
+   S=/skills/weekly-skill/scripts
+   python3 "$S/material_probe.py" --root /input --outdir /app/work/<case_id>/material
+   ```
 
-For an existing SVG run `figurekit.py inspect`; use the narrowest patch rather
-than replacing the entire design. Retain source graph data and unaffected
-labels exactly; targeted text/move/style edits should not silently disable
-edge semantics or remove qualifiers. `remove` requires explicit cascade when
-incident relations would be orphaned.
+   Read the central methods/results/captions and limitations, and inspect the
+   decisive original figures. Prefer primary research over a secondary
+   `figure03` for biology or quantitative meaning.
 
-### 3. Build editable and preview artifacts
+3. Write `coverage.json` — an exhaustive claim ledger. For each candidate
+   element record a page/line and verbatim quote, plus whether it is necessary
+   to understand the abstract. Include: the experimental system and entity
+   states; the essential operation/mechanism; the main finding with
+   directionality and outcome qualifiers; the bounded conclusion; every number,
+   unit, group comparison, caption and sub-figure label you intend to show.
+
+4. Build `abstract.json` only from the ledger. Reject any ledger entry missing
+   from the IR and any IR element missing from the ledger. Verify each direction
+   and qualifier before rendering — an invented arrow, upward trend, bar, p-value,
+   sample count or environmental icon is a scientific error, not a style choice.
+
+5. Coverage audit: confirm the four required beats (system → operation/mechanism
+   → finding → conclusion) are all present and source-backed, and that every
+   drawn element traces to the ledger. Use a real plotted subset only when
+   adequate source values, axes, labels and mapping exist; otherwise draw the
+   source-supported qualitative outcome and state its uncertainty.
+
+## Build or locally edit
 
 ```bash
 python3 "$S/figurekit.py" create --ir abstract.json --out abstract.svg \
@@ -98,7 +106,11 @@ python3 "$S/validatekit.py" --ir abstract.json --svg abstract.svg \
   --out validation.json
 ```
 
-For editing:
+For an existing SVG run `figurekit.py inspect` first, then apply the narrowest
+patch (`set_text`, `set_style`, `move`, `update_edge`, `remove` with explicit
+`cascade`, `add_entity`/`add_edge`/`add_note`/`add_svg`), each with a source and
+reason. Preserve unaffected labels, edge semantics and qualifiers. Validate the
+**edited** resolved IR against the edited SVG:
 
 ```bash
 python3 "$S/figurekit.py" edit --svg existing.svg --patch patch.json \
@@ -109,19 +121,26 @@ python3 "$S/validatekit.py" --ir abstract_edited.resolved.json \
   --png abstract_edited.png --pdf abstract_edited.pdf --out validation.json
 ```
 
-Operate in `/app/work/<case_id>/`. Resolve source/legend/geometry problems,
-then review true PNG/PDF both full size and thumbnail. Check primary claim,
-path through panels, lack of cut labels/text rot, direction/colour legend
-consistency, whitespace balance, glyph rendering and actual source boundaries.
-Remove ornamental complexity only when doing so does not remove evidence or
-required output content. Record genuine aesthetic refinements in change records.
+Operate under `/app/work/<case_id>/`. Use a restrained palette and readable
+minimum text size; any custom `add_svg` geometry must be source-supported with a
+unique ID.
 
-### 4. Deliver
+## Fidelity and visual self-audit before release
 
-Copy final editable SVG, PNG, PDF, IR, storyboard/claim-source mapping, audits,
-validation and visual review to `/app/output/`. Include true sources,
-uncertainty, limitations, change records, intended aspect/preview backend
-and what remains unverified in `summary.json`.
+Resolve every validation error, then re-check completeness against
+`coverage.json`. Open the real PNG/PDF at full size **and** at the intended
+thumbnail/abstract size: confirm the primary claim and reading path, no cut
+labels or text rotation, direction/colour legend consistency, whitespace
+balance, glyph rendering, and that no critical qualifier was hidden for
+cleanliness. Remove ornament only when it removes no evidence or required
+content. Record genuine aesthetic refinements in change records.
+
+## Deliver
+
+Copy the final editable SVG, PNG, PDF, IR, `coverage.json`, audits, validation
+and visual-review note to `/app/output/`. Write `summary.json` with true sources,
+uncertainty, limitations, change records, intended aspect/preview backend and
+what remains unverified. Then:
 
 ```bash
 python3 "$S/resultkit.py" --case /input/case.json --summary summary.json \
