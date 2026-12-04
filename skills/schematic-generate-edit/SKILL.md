@@ -5,95 +5,88 @@ description: Generate or locally edit source-bound scientific process, structure
 
 # Scientific schematics — create and edit
 
-Deliver an **editable SVG with selectable text and per-element IDs**, exported as
-real PNG/PDF, plus a provenance/change trail. A schematic is only successful if
-it is **complete** (every named entity, state, relation, direction, numeric
-annotation and group in the source appears) and **genuinely derived** (every
-element traces to a source quote). Do not draw from memory or from a caption
-thumbnail alone.
+Produce an **editable SVG with selectable text and independently addressable
+entities/relations**, not an image prompt plus flattened PNG. Respect the source
+system and requested create/edit operation, export real PNG/PDF, and retain an
+element-level provenance/change trail.
 
-## Budget and read-once discipline
 
-Limits: 64 model requests, 900 s, 16,384 tokens per response. Read each source
-**once and completely**; do not re-read a reference or PDF for every case. The IR
-schema below is self-contained; `references/*.md` are optional deep dives only
-when a specific edge case appears. Run at most one render + one validation per
-case, and fix problems by editing the IR/patch rather than by re-running blindly.
+## Mandatory case checklist (do these, in order)
 
-## IR quick reference (self-contained)
+1. Finish the full pipeline for this case within the 64-request/900-second
+   budget: read each source once, render once, validate once; fix by editing
+   the IR/patch, never by blind re-reading or re-rendering.
+2. Extract **every** named entity, state, relation (with its direction),
+   numeric annotation, unit and group from the source into a ledger with
+   page/quote for each; the IR must contain only ledger items, and no ledger
+   item may be missing from the IR. Check this twice: before rendering and
+   again before delivery.
+3. Read the `output_contract` in `/input/case.json` and `/input/task.md` and
+   fill **every** required field in the final `result.json`; give honest
+   explicit values — never omit a key, never invent a value.
+4. Render real SVG + PNG + PDF, resolve every validation error, then open the
+   actual PNG once at full size: legible labels, correct directions and
+   endpoints, no overlaps, orphan edges or missing groups.
+5. If something cannot be completed, deliver the real partial artifacts and
+   state exactly what is missing; never fabricate a replacement.
 
-Write `figure.json` directly from the schema below. `entities` (alias `nodes`),
-`groups` (alias `compartments`) and `edges` (alias `relations`) are accepted.
-Every scientific element needs a `source` key that names an entry in `sources`.
+## Required resources
 
-```json
-{
-  "schema": "figurekit.ir.v2",
-  "title": "Requested figure subject",
-  "canvas": {"width_px": 1100, "height_px": 720, "auto_size": true,
-             "font_family": "Arial, Helvetica, sans-serif", "padding": 48},
-  "sources": {"paper": {"path": "material.pdf", "sha256": "hash",
-              "page": 7, "figure": "Figure 3", "quote": "verbatim evidence"}},
-  "entities": [
-    {"id": "input", "label": "Exact input name", "shape": "rounded", "source": "paper"},
-    {"id": "enzyme", "label": "Exact enzyme name", "group": "cytosol", "source": "paper"},
-    {"id": "output", "label": "Exact output name", "group": "nucleus", "source": "paper"}
-  ],
-  "groups": [
-    {"id": "cytosol", "label": "Cytosol", "kind": "compartment", "source": "paper"},
-    {"id": "nucleus", "label": "Nucleus", "kind": "membrane", "source": "paper"}
-  ],
-  "edges": [
-    {"id": "r1", "from": "input", "to": "enzyme", "kind": "flow",
-     "route": "orthogonal", "source": "paper"}
-  ],
-  "legend": "auto",
-  "notes": [],
-  "uncertainty": []
-}
+Read `references/FIGURE_SCHEMA.md` for the IR/patch API,
+`references/EVIDENCE.md` for source priority, `references/RUNTIME.md` for the
+900-second/64-request budget and `/app/output` contract, and
+`references/VISUAL_QA.md` before release. `references/LIMITATIONS.md` gives
+accurate engine boundaries.
+
+## Non-negotiable rules
+
+1. Use actual material, not remembered structures. Every entity,
+   relation, direction, numeric annotation, unit and requested local change has
+   `{doc/path, locator, quote}` evidence and a source role.
+2. Preserve hierarchy: containment is a group/declared nesting, not an arrow
+   pretending to be containment; a group is not a generic visual association.
+3. Under a **local edit**, preserve all unintended SVG objects and the subject,
+   endpoint semantics and requested source content. Do not conceal a global
+   redraw as a local edit or leave orphan edges.
+4. SVG is editable authority. Text stays `<text>`; shapes, edges, legends and
+   groups retain IDs; PNG/PDF are truthful previews, not substitutes for source.
+5. Never fabricate entities, arrows, values or an export. Omissions, ambiguous
+   direction, rendering/font failures and unresolved contract fields are explicit.
+
+## Efficient end-to-end workflow
+
+### 1. Inventory and plan
+
+Read `/input/case.json` and `/input/task.md`, noting exact required dimensions,
+aspect, language, source and output fields. From the actual case ID make
+`/app/work/<case_id>/` and run once:
+
+```bash
+S=/skills/weekly-skill/scripts
+python3 "$S/material_probe.py" --root /input --outdir /app/work/<case_id>/material
 ```
 
-Shapes: `rect`/`rectangle`, `rounded`, `ellipse`/`circle`, `diamond`, `hexagon`,
-`membrane`. Relation kinds: `activation` (closed arrow), `inhibition` (T-bar),
-`binding` (undirected), `modification` (dashed arrow), `transport` (open arrow),
-`containment`, `flow`, `sequence`. Route: `straight`, `orthogonal`, `curved`.
-Use `source_port`/`target_port` (`left/right/top/bottom`) or explicit
-coordinates only when source-salient layout or collision avoidance requires it.
-Omit `x`/`y` to allow deterministic automatic layout. `auto_size` may enlarge
-the canvas. Containment is a group/nesting, never an arrow; a group is not a
-generic visual association.
+Inspect source text and all decisive rendered original pages. If several source
+illustrations exist, select by requested subject/evidence level, not appearance;
+use primary research over a secondary `figure03` for scientific meaning without
+silently changing its requested styling. Record a source/element ledger and the
+chosen primary/editable input. Copy task constraints to a work manifest.
 
-## Complete extraction (do not skip)
+### 2. Choose the source-preserving route
 
-1. Run the inventory once and read the **actual PDF text page by page**:
+* **Creation:** draft entity and relation lists first. Use separate nodes for
+  different named states and separate groups for actual hierarchy. Write IR
+  `figure.json`, recording source IDs on all entities/edges/groups. Choose left
+  to right flow, top to bottom protocol, or requested geometry.
+* **Existing SVG:** run `figurekit.py inspect` before writing any patch. Check
+  `has_ir_metadata`, real IDs, layer grouping and relation endpoints. Apply the
+  narrowest valid operation in `patch.json`; source each change and its reason.
+* **Raster/PDF/other vector:** inspect the original at full resolution. Rebuild
+  only what can be source-supported in vector; preserve identifiers exactly.
+  Do not call background pixels editable objects or invent source chart data.
+  Mark any raster included by necessity and its resolution/uncertainty.
 
-   ```bash
-   S=/skills/weekly-skill/scripts
-   python3 "$S/material_probe.py" --root /input --outdir /app/work/<case_id>/material
-   ```
-
-   Inspect the requested subject's primary source text and its decisive
-   rendered pages. Prefer primary research over a secondary `figure03` for
-   scientific meaning, without silently changing requested styling.
-
-2. Write `coverage.json` — an **exhaustive ledger**, not a summary. List, each
-   with a page/line and verbatim quote:
-
-   - every named entity, component, state and process;
-   - every relationship together with its direction (who acts on whom);
-   - every numeric annotation, value, unit, caption and sub-figure label;
-   - every hierarchy/compartment/group the source declares.
-
-3. Build `figure.json` **only from the ledger**. Reject any element that has no
-   ledger entry, and reject any ledger entry that does not appear in the IR.
-
-4. Run the coverage audit before rendering: for every ledger entity/relation,
-   confirm a matching `entity`/`edge`/`group` exists in `figure.json` with a
-   `source`; for every IR element, confirm it is in the ledger. Fix omissions
-   now — a missing entity or a guessed arrow is the dominant cause of partial
-   credit.
-
-## Create or locally edit
+### 3. Render or edit
 
 Creation:
 
@@ -106,12 +99,7 @@ python3 "$S/validatekit.py" --ir figure.json --svg figure.svg \
   --out validation.json
 ```
 
-Existing SVG: run `figurekit.py inspect` first, then apply the narrowest patch
-(`set_text`, `set_style`, `move`, `update_edge`, `remove` with explicit
-`cascade`, `add_entity`/`add_edge`/`add_group`/`add_note`/`add_svg`), each with
-a source and reason. Preserve all unintended objects, subject, endpoints and
-labels; never conceal a full redraw as a local edit. Validate the **edited**
-resolved IR against the edited SVG:
+Local edit:
 
 ```bash
 python3 "$S/figurekit.py" edit --svg existing.svg --patch patch.json \
@@ -122,42 +110,46 @@ python3 "$S/validatekit.py" --ir edited.resolved.json --svg edited.svg \
   --out edited.validation.json
 ```
 
-All paths above live under `/app/work/<case_id>/`. Text stays `<text>`; shapes,
-edges, legends and groups keep IDs; PNG/PDF are truthful previews, not
-substitutes for source.
+Ensure paths above refer to files under `/app/work/<case_id>/`. The engine
+supports deterministic automatic packing, frozen explicit coordinates, nesting,
+source/target ports, orthogonal routing, wrapping and actual legend signatures.
+Use explicit coordinates/ports when source-salient layout or collision checking
+requires it. For a changed SVG, validate the **edited** IR, not stale original.
 
-## Fidelity and visual self-audit before release
+### 4. Meaning and appearance pass
 
-Resolve every validation error, then re-check completeness against `coverage.json`
-(not just file existence). Open the actual PNG/PDF and check: all ledger labels
-present and legible; correct direction/endpoints; no accidental overlap,
-orphaned edge, omitted group or reverse step; legend glyphs match what is drawn;
-no element without a source. Do not let a structural pass substitute for
-scientific or visual review. For small problems edit the IR/patch — never
-text-edit an exported PNG. Record rerender attempts and unused-content decisions.
+Resolve every validation error, then open actual PNG/PDF. Check label readability,
+line crossings and endpoints, port attachment, accidental overlap/nesting,
+reverse sequence steps, omitted groups, legend glyph correspondence and negative
+space. Do not let a structural pass stand in for scientific or visual review.
+For small quality problems update the IR or local patch; never text-edit an
+exported PNG. Record rerender attempts and unused content decisions.
 
-## Deliver
+### 5. Deliver auditable files
 
-Copy the final editable SVG, PNG, PDF, resolved IR, `coverage.json`, audit,
-validation and visual-review note to `/app/output/`. Write `summary.json` with
-status, artifact role/path, sources, uncertainty, limitations, checks and
-`change_records` (`what`, `why`, `before`, `after`, source). Then:
+Place final editable SVG, PNG, PDF, resolved IR and source mapping, audit,
+validation and visual-review note in `/app/output/`. Summarize real files in
+`summary.json` with status, artifact role/path, sources, uncertainty, limitations,
+checks and `change_records` (`what`, `why`, `before`, `after`, source).
+Supply explicit values for any output-contract keys invented inference cannot
+determine; unknown requirement sentences must not become false claims.
 
 ```bash
 python3 "$S/resultkit.py" --case /input/case.json --summary summary.json \
   --out /app/output/result.json --strict
 ```
 
-Never fabricate an entity, arrow, value or export. Report omissions, ambiguous
-direction, font/render failures and unresolved contract fields explicitly. If a
-dependency truly prevents full delivery, keep the real SVG/evidence, mark the
-result partial and state the remaining work rather than manufacturing a preview.
+Review unresolved fields or missing/invalid artifacts. If a dependency really
+prevents full delivery, retain the real SVG and evidence, report partial status
+and concrete remaining work rather than manufacturing a replacement preview.
 
-## Domain semantics
+## Domain-specific semantics
 
-Separate `sequence` (procedure order), `flow` (information/material movement)
-and containment. Passive wording does not invert direction: for "X is produced
-by Y", map Y → X. Do not infer scale, apparatus geometry or biological
-activation/inhibition from a noncommittal association. Structural resemblance is
-not membership. Where a source lacks direction, keep an explicitly sourced
-association and mark the uncertainty; do not add an unsupported arrow.
+Separate **procedure order** (`sequence`), **information/material flow**
+(`flow`) and **containment**. Passive wording does not invert direction: for
+“X is produced by Y”, map Y to X. Do not infer physical scale, apparatus
+geometry or biological activation/inhibition from an otherwise noncommittal
+association. Structural resemblance is not membership. If a source lacks a
+relationship direction, preserve it as an explicitly sourced association-style
+schematic only within this task's scope; mark uncertain semantics without
+introducing an unsupported arrow.

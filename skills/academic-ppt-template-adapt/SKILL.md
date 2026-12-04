@@ -10,6 +10,27 @@ merely mimic colors or add its name to a blank presentation. Preserve the
 source's scientific claims/evidence and the template's attached style hierarchy
 through real editable PPTX delivery and rendered review.
 
+
+## Mandatory case checklist (do these, in order)
+
+1. Finish the full pipeline for this case within the 64-request/900-second
+   budget: inspect the source and the template once, build once, export
+   previews once; fix by editing the spec, never by blind re-runs.
+2. Use the template's real master/layout inheritance for **every** slide via
+   exact `layout_name`/`layout_index`; never deliver a recolored blank deck,
+   a stock theme, or bitmap-flattened masters.
+3. Read the `output_contract` in `/input/case.json` and `/input/task.md` and
+   fill **every** required field in the final `result.json`; give honest
+   explicit values — never omit a key, never invent a value.
+4. Every slide's content traces to the actual material (page/figure/table +
+   verbatim evidence); one claim per page; notes add context without
+   repeating visible copy.
+5. Open every rendered slide PNG once: inherited typography and positions,
+   no unreadable font shrink, no stretched figures, captions attached to the
+   right figures. Fix via the spec, not post-hoc hacks.
+6. If something cannot be completed, deliver the real partial artifacts and
+   state exactly what manual step remains; never fabricate.
+
 ## Required resources
 
 Read `references/DECK_SCHEMA.md` (layout slots/build/local adaptation),
