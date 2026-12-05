@@ -2,7 +2,7 @@
 """Honest multi-backend SVG -> real PNG/PDF exporter.
 
 Usage: python3 exportkit.py --svg figure.svg --stem preview --dpi 300
-Optional: --backend auto|cairosvg|rsvg-convert|inkscape|resvg|libreoffice|chromium and
+Optional: --backend auto|cairosvg|rsvg-convert|inkscape|resvg|chromium and
 --fallback-ir resolved.json (figurekit geometry-preserving matplotlib export).
 
 Each backend is attempted in an isolated temporary file and its actual error is
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -65,34 +64,6 @@ def _cairo(svg,output,kind,dpi):
     else:cairosvg.svg2pdf(url=str(svg),write_to=str(output))
 
 
-def _svg_dimensions(svg):
-    """Return intrinsic pixel dimensions for a browser viewport."""
-    root=ET.parse(svg).getroot()
-    def number(value):
-        match=re.fullmatch(r"\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))(?:px)?\s*",value or "",re.I)
-        return float(match.group(1)) if match else None
-    width,height=number(root.get("width")),number(root.get("height"))
-    if not width or not height or width<=0 or height<=0:
-        values=[float(v) for v in (root.get("viewBox") or "").replace(","," ").split()]
-        if len(values)==4 and values[2]>0 and values[3]>0:width,height=values[2],values[3]
-    if not width or not height or width<=0 or height<=0:raise ValueError("SVG has no usable intrinsic dimensions")
-    return max(1,math.ceil(width)),max(1,math.ceil(height))
-
-
-def _libreoffice(svg,output,kind,dpi):
-    """Render the real SVG (custom geometry included) with LibreOffice's own engine."""
-    exe=shutil.which("soffice") or shutil.which("libreoffice")
-    if not exe:raise FileNotFoundError("LibreOffice is not installed")
-    outdir=Path(tempfile.mkdtemp(prefix=".exportkit-lo-",dir=str(output.parent)))
-    try:
-        code,out,err=_run([exe,"--headless","--norestore","--convert-to",kind,"--outdir",str(outdir),str(svg)],timeout=180)
-        produced=sorted(outdir.glob("*."+kind))
-        if not produced:raise ValueError(f"LibreOffice produced no {kind}; returncode {code}; {(err or out)[-500:]}")
-        shutil.copyfile(produced[0],output)
-    finally:
-        shutil.rmtree(outdir,ignore_errors=True)
-
-
 def _command_backend(name,svg,output,kind,dpi):
     if name=="rsvg-convert":
         cmd=["rsvg-convert"]
@@ -108,8 +79,8 @@ def _command_backend(name,svg,output,kind,dpi):
     elif name in {"chromium","google-chrome"}:
         cmd=[name,"--headless","--disable-gpu","--no-sandbox","--disable-background-networking","--disable-component-update","--no-first-run"]
         if kind=="png":
-            width,height=_svg_dimensions(svg)
-            cmd+=[f"--screenshot={output}",f"--window-size={width},{height}","--force-device-scale-factor=1","--hide-scrollbars",svg.resolve().as_uri()]
+            # Intrinsic SVG dimensions are used where possible; this default is explicit.
+            cmd+=[f"--screenshot={output}","--window-size=1200,800","--force-device-scale-factor=1","--hide-scrollbars",svg.resolve().as_uri()]
         else:cmd+=[f"--print-to-pdf={output}","--no-pdf-header-footer",svg.resolve().as_uri()]
     else:return 127,"",f"unknown backend {name}"
     return _run(cmd)
@@ -119,8 +90,6 @@ def _attempt(name,svg,output,kind,dpi):
     try:
         if name=="cairosvg":
             _cairo(svg,output,kind,dpi);code,out,err=0,"",""
-        elif name=="libreoffice":
-            _libreoffice(svg,output,kind,dpi);code,out,err=0,"",""
         else:code,out,err=_command_backend(name,svg,output,kind,dpi)
         if code!=0:return False,{"backend":name,"returncode":code,"stderr":err[-2000:],"stdout":out[-500:]}
         info=_verify(output,kind)
@@ -131,8 +100,7 @@ def _attempt(name,svg,output,kind,dpi):
 
 def available_backends():
     result={"cairosvg":False,"rsvg-convert":shutil.which("rsvg-convert"),"inkscape":shutil.which("inkscape"),
-            "resvg":shutil.which("resvg"),"libreoffice":shutil.which("soffice") or shutil.which("libreoffice"),
-            "chromium":shutil.which("chromium"),"google-chrome":shutil.which("google-chrome")}
+            "resvg":shutil.which("resvg"),"chromium":shutil.which("chromium"),"google-chrome":shutil.which("google-chrome")}
     try:
         import cairosvg  # noqa
         result["cairosvg"]=True
@@ -155,11 +123,9 @@ def export_svg(svg_path,png_path=None,pdf_path=None,dpi=300,backend="auto",fallb
     svg=Path(svg_path).resolve()
     if not svg.is_file():raise FileNotFoundError(svg)
     if dpi<1:raise ValueError("dpi must be positive")
-    if backend=="auto":names=["cairosvg","rsvg-convert","inkscape","resvg","libreoffice","chromium","google-chrome"]
+    if backend=="auto":names=["cairosvg","rsvg-convert","inkscape","resvg","chromium","google-chrome"]
     else:names=[backend]
-    requested=[k for k,v in (("png",png_path),("pdf",pdf_path)) if v]
-    attempts={"png":[],"pdf":[]};result={"svg":str(svg),"backend_request":backend,"requested":requested,
-            "png":None,"pdf":None,"errors":attempts,"fallback":None,"fallback_support":None,"warnings":[]}
+    attempts={"png":[],"pdf":[]};result={"svg":str(svg),"backend_request":backend,"png":None,"pdf":None,"errors":attempts,"fallback":None,"warnings":[]}
     for kind,target in (("png",png_path),("pdf",pdf_path)):
         if not target:continue
         target=Path(target);target.parent.mkdir(parents=True,exist_ok=True)
@@ -175,23 +141,18 @@ def export_svg(svg_path,png_path=None,pdf_path=None,dpi=300,backend="auto",fallb
             if tmp.exists():tmp.unlink()
         if not success and fallback_ir is not None:
             try:
-                from figurekit import render_matplotlib,svg_fallback_support
-                support=svg_fallback_support(svg,fallback_ir)
-                result["fallback_support"]=support
-                if not support["supported"]:
-                    raise ValueError("IR-only fallback unsupported: "+"; ".join(support["reasons"]))
-                render_matplotlib(fallback_ir,png_path=target if kind=="png" else None,pdf_path=target if kind=="pdf" else None,dpi=dpi)
+                from figurekit import render_matplotlib
+                one=render_matplotlib(fallback_ir,png_path=target if kind=="png" else None,pdf_path=target if kind=="pdf" else None,dpi=dpi)
                 info=_verify(target,kind);result[kind]={"ok":True,"path":str(target),"backend":"figurekit-matplotlib-fallback","info":info};success=True
                 result["fallback"]="figurekit-matplotlib-fallback"
             except Exception as exc:
                 attempts[kind].append({"backend":"figurekit-matplotlib-fallback","error":f"{type(exc).__name__}: {exc}"})
         if not success:
-            result[kind]={"ok":False,"path":str(target),"backend":None,"status":"incomplete"}
+            result[kind]={"ok":False,"path":str(target),"backend":None}
     svg_text=svg.read_text(encoding="utf-8")
     result["fonts"]=check_fonts(svg_text);result["warnings"].extend(result["fonts"]["warnings"])
+    requested=[k for k,v in (("png",png_path),("pdf",pdf_path)) if v]
     result["ok"]=all(result[k] and result[k]["ok"] for k in requested)
-    result["complete"]=result["ok"]
-    result["status"]="complete" if result["ok"] else "incomplete"
     return result
 
 

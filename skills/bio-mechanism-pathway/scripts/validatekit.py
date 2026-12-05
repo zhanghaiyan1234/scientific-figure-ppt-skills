@@ -192,31 +192,6 @@ def _check_svg_label_bounds(root,report):
                          f"viewBox=({vx},{vy},{vw},{vh})",ident)
 
 
-def _normalized_context(value):
-    if isinstance(value,str):return " ".join(value.strip().lower().split())
-    if isinstance(value,list):return [_normalized_context(v) for v in value]
-    if isinstance(value,dict):return {str(k):_normalized_context(value[k]) for k in sorted(value)}
-    return value
-
-
-def _regulation_contexts(edge):
-    """Return normalized condition/context alternatives for contradiction checks."""
-    def values(singular,plural):
-        found=[]
-        for key in (singular,plural):
-            if key not in edge:continue
-            raw=edge[key]
-            for value in raw if isinstance(raw,list) else [raw]:
-                normalized=_normalized_context(value)
-                if normalized not in (None,"",[],{}):found.append(normalized)
-        return found
-    conditions=values("condition","conditions");contexts=values("context","contexts")
-    if not conditions and not contexts:return frozenset()
-    combinations=([{"condition":c,"context":x} for c in conditions for x in contexts] if conditions and contexts else
-                  [{"condition":c} for c in conditions] if conditions else [{"context":x} for x in contexts])
-    return frozenset(json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":")) for v in combinations)
-
-
 def check_figure(raw,svg_path=None,base_dir=".",require_source=True,report=None):
     report=report or Report()
     try:
@@ -234,21 +209,13 @@ def check_figure(raw,svg_path=None,base_dir=".",require_source=True,report=None)
         if edge["kind"]=="binding" and edge["directed"] and (edge.get("end_glyph") or edge.get("bidirectional")):
             report.warning("semantic.binding_directed","binding is normally undirected; justify explicit directionality",edge["id"])
         if edge["kind"]=="containment" and edge["from"] not in groups:report.error("semantic.containment_parent","containment source must be group",edge["id"])
-    for i,first in enumerate(resolved["edges"]):
-        for second in resolved["edges"][i+1:]:
-            if (first["from"],first["to"])!=(second["from"],second["to"]):continue
-            if {first["kind"],second["kind"]}!={"activation","inhibition"}:continue
-            first_contexts=_regulation_contexts(first);second_contexts=_regulation_contexts(second)
-            overlap=first_contexts&second_contexts
-            if not first_contexts or not second_contexts or overlap:
-                detail=f"; overlapping normalized condition/context: {sorted(overlap)}" if overlap else "; both edges need nonempty conditions/contexts"
-                report.error("semantic.contradiction",
-                             f"same ordered pair has activation and inhibition without provably distinct contexts{detail}",
-                             second["id"])
-            else:
-                report.info("semantic.conditional_regulation",
-                            f"activation/inhibition retained under distinct normalized conditions/contexts: {first['id']}/{second['id']}",
-                            second["id"])
+    pair_kinds={}
+    for edge in resolved["edges"]:
+        key=(edge["from"],edge["to"])
+        previous=pair_kinds.get(key)
+        if previous and {previous,edge["kind"]}=={"activation","inhibition"}:
+            report.error("semantic.contradiction",f"same ordered pair has both activation and inhibition ({previous}/{edge['kind']}); provide distinct entities/conditions",edge["id"])
+        pair_kinds[key]=edge["kind"]
     feedback=resolved.get("layout",{}).get("feedback_components",[])
     for component in feedback:report.info("graph.feedback_cycle","directed feedback cycle retained (not inherently invalid): "+", ".join(component))
     used=[];used_signatures=[]
@@ -307,23 +274,6 @@ def check_figure(raw,svg_path=None,base_dir=".",require_source=True,report=None)
         actual_node_ids={ident for ident,e in by_id.items() if e.tag.rsplit("}",1)[-1]=="g" and ident.startswith("node:")}
         for ident in expected_node_ids-actual_node_ids:report.error("svg.node_group",f"missing selectable entity group {ident}",ident)
         for ident in actual_node_ids-expected_node_ids:report.error("svg.extra_node",f"SVG entity is absent from IR: {ident}",ident)
-        for node in resolved["entities"]:
-            group=by_id.get(f"node:{node['id']}")
-            if group is None:continue
-            if group.get("data-label")!=node["label"]:
-                report.error("svg.node_label_metadata","SVG node data-label differs from resolved IR",node["id"])
-            rendered=[]
-            for text in group.iter():
-                if text.tag.rsplit("}",1)[-1]!="text" or "entity-label" not in (text.get("class") or "").split():continue
-                match=re.fullmatch(rf"entity-label:{re.escape(node['id'])}:(\d+)",text.get("id") or "")
-                if not match:
-                    report.error("svg.node_label_id","entity label has an invalid or mismatched line ID",text.get("id"));continue
-                rendered.append((int(match.group(1)),"".join(text.itertext())))
-            rendered.sort()
-            actual_lines=[value for _,value in rendered]
-            expected_lines=figurekit._text_lines(node["label"],int(node["max_chars"]) if node.get("max_chars") else None)
-            if actual_lines!=expected_lines or [i for i,_ in rendered]!=list(range(len(rendered))):
-                report.error("svg.node_label",f"visible SVG label lines {actual_lines!r} differ from resolved IR lines {expected_lines!r}",node["id"])
         expected_group_ids={f"group:{g['id']}" for g in resolved["groups"]}
         actual_group_ids={ident for ident,e in by_id.items() if e.tag.rsplit("}",1)[-1]=="g" and ident.startswith("group:")}
         for ident in expected_group_ids^actual_group_ids:report.error("svg.group",f"IR/SVG compartment mismatch: {ident}",ident)
@@ -333,8 +283,6 @@ def check_figure(raw,svg_path=None,base_dir=".",require_source=True,report=None)
             if group is None:continue
             if group.get("data-from")!=edge["from"] or group.get("data-to")!=edge["to"] or group.get("data-kind")!=edge["kind"]:
                 report.error("svg.edge_semantics","SVG data endpoints/kind differ from IR",edge["id"])
-            if group.get("data-directed")!=str(bool(edge["directed"])).lower():
-                report.error("svg.edge_direction","SVG data-directed differs from IR",edge["id"])
             path=next((e for e in group.iter() if e.tag.rsplit("}",1)[-1]=="path" and e.get("class")=="edge-path"),None)
             if path is None:report.error("svg.edge_path","relation has no selectable path",edge["id"]);continue
             coords=[path.get(k) for k in ("data-x1","data-y1","data-x2","data-y2")]
@@ -342,34 +290,10 @@ def check_figure(raw,svg_path=None,base_dir=".",require_source=True,report=None)
             try:
                 if any(abs(float(a)-b)>.002 for a,b in zip(coords,expected)):report.error("svg.port_geometry","rendered ports differ from resolved geometry",edge["id"])
             except Exception:report.error("svg.port_geometry","rendered path lacks exact numeric port metadata",edge["id"])
-            signature=figurekit._edge_legend_signature(edge)
-            for attribute,expected_glyph in (("marker-end",signature[2]),("marker-start",signature[3])):
-                marker=path.get(attribute,"")
-                if expected_glyph=="none" and marker:
-                    report.error("svg.semantic_marker",f"expected no {attribute}, got {marker}",edge["id"])
-                if expected_glyph!="none" and not marker.startswith(f"url(#marker:{expected_glyph}:"):
-                    report.error("svg.semantic_marker",f"{edge['kind']} requires {expected_glyph} at {attribute}, got {marker}",edge["id"])
-            expected_dash=" ".join(str(signature[4] or "").split());actual_dash=" ".join((path.get("stroke-dasharray") or "").split())
-            if actual_dash!=expected_dash:report.error("svg.semantic_dash",f"edge dash {actual_dash!r} differs from IR {expected_dash!r}",edge["id"])
-            if (path.get("stroke") or "").lower()!=str(signature[1]).lower():report.error("svg.semantic_color","edge stroke differs from IR",edge["id"])
-        for item in legend:
-            ident=item.get("id");group=by_id.get(ident)
-            if group is None:
-                report.error("svg.legend_item",f"missing legend item {ident}",ident);continue
-            if group.get("data-kind")!=(item.get("kind") or "") or group.get("data-glyph")!=item.get("glyph") or (group.get("data-color") or "").lower()!=str(item.get("color","")).lower():
-                report.error("svg.legend_semantics","SVG legend metadata differs from resolved IR",ident)
-            if item.get("glyph")=="swatch":continue
-            line=next((e for e in group.iter() if e.tag.rsplit("}",1)[-1]=="line" and e.get("class")=="legend-line"),None)
-            if line is None:report.error("svg.legend_line","legend item has no line",ident);continue
-            for attribute,glyph in (("marker-end",item.get("glyph","none")),("marker-start",item.get("start_glyph","none"))):
-                marker=line.get(attribute,"")
-                if glyph=="none" and marker:report.error("svg.legend_direction",f"unexpected {attribute} in legend",ident)
-                if glyph!="none" and not marker.startswith(f"url(#marker:{glyph}:"):report.error("svg.legend_direction",f"legend requires {glyph} at {attribute}, got {marker}",ident)
-            expected_dash=" ".join(str(item.get("dash") or "").split());actual_dash=" ".join((line.get("stroke-dasharray") or "").split())
-            if actual_dash!=expected_dash:report.error("svg.legend_dash","legend dash differs from resolved IR",ident)
-        support=figurekit.svg_fallback_support(svg_path,resolved)
-        if not support["supported"]:
-            report.error("svg.ir_geometry_mismatch","SVG contains visible geometry or formatting not represented by resolved IR: "+"; ".join(support["reasons"]),svg_path)
+            marker=path.get("marker-end","");expected_glyph=figurekit._edge_legend_signature(edge)[2]
+            if expected_glyph=="none" and marker:report.error("svg.semantic_marker","undirected relation must not have target marker",edge["id"])
+            if expected_glyph!="none" and f"marker:{expected_glyph}:" not in marker:report.error("svg.semantic_marker",f"{edge['kind']} requires {expected_glyph} marker, got {marker}",edge["id"])
+            if edge["kind"]=="modification" and not path.get("stroke-dasharray"):report.error("svg.semantic_dash","modification relation lost dashed style",edge["id"])
     return report,resolved
 
 

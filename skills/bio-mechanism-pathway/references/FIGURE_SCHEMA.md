@@ -58,12 +58,11 @@ for it; transport alone does **not** assign membership. Long labels wrap with
 `max_chars` (default 24) and retain the complete name in metadata.
 
 Relations are `activation` (closed arrow), `inhibition` (T-bar), `binding`
-(undirected line), neutral undirected `association` (distinct from binding),
-`modification` (dashed arrow), `transport` (open arrow), `containment` (source
-diamond/hierarchy), `flow` and `sequence`. Aliases include positive/negative,
-complex/binds, associates, phosphorylation, translocation,
-contains/conversion/produces/next as listed in `figurekit.py`. Do not select a
-relation merely to obtain a desired color.
+(undirected line), `modification` (dashed arrow), `transport` (open arrow),
+`containment` (source diamond/hierarchy), `flow` and `sequence`. Aliases
+include positive/negative, activators/inhibitors, complex/association,
+phosphorylation, translocation, contains/conversion/produces/next as listed in
+`figurekit.py`. Do not select a relation merely to obtain a desired color.
 Edge attributes include `color`, `stroke_width`, `dash`, `directed`,
 `bidirectional`, `end_glyph`, `start_glyph`, `label`, `font_size` and
 `label_offset: {x,y}`. `source_port`/`target_port` accept a side name (`left`,
@@ -131,8 +130,5 @@ python3 "$S/exportkit.py" --svg edited.svg --stem edited --dpi 300 \
 ```
 
 Real PNG/PDF signatures are checked. If no SVG backend exists but resolved IR is
-available, the fallback preserves shape, ports, routes, markers and legends only
-when the actual visible SVG still matches the canonical IR rendering. Arbitrary
-`add_svg`/foreign geometry makes IR-only fallback incomplete/unsupported rather
-than silently dropping that geometry; use a real SVG backend. It is a real
-preview backend, not proof of an identical editor appearance.
+available, the fallback preserves shape, ports, routes, markers and legends.
+It is a real preview backend, not proof of an identical editor appearance.

@@ -29,18 +29,6 @@ of official case-score gains or scientific validation.
   retain fallback support. Chromium screenshots derive viewport size from SVG
   width/height or viewBox rather than fixed 1200x800 dimensions.
 
-## Real SVG renderer for custom geometry
-
-`exportkit.py` now also tries LibreOffice (`--convert-to png|pdf`) before the
-IR-only fallback. It rasterises the **actual SVG**, so `add_svg`/foreign custom
-geometry (lenses, beams, sample compartments, callouts) appears in real PNG/PDF
-previews even when CairoSVG, rsvg-convert, Inkscape, resvg and Chromium are
-absent. Verified locally with a synthetic figure containing a custom ellipse:
-`ok=True`, `png_backend=libreoffice`, `pdf_backend=libreoffice`, and 5,950 green
-pixels from the custom shape in the 901x501 PNG. LibreOffice output is a genuine
-render of the editable SVG, not a substitute geometry; font substitution and
-final raster resolution may differ from PowerPoint or a browser.
-
 ## Limits and honest partial output
 
 The SVG comparison is deliberately conservative: an arbitrary XML/style local

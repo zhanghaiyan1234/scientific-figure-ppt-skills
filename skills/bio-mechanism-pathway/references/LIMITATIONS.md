@@ -20,10 +20,8 @@ final previews.
   preserve arbitrary precision, therefore the original exact decimal strings
   and equality checks remain in the mapping.
 * Previews fall back from available SVG backends to geometry-preserving
-  matplotlib only when the visible SVG still matches its resolved IR. Custom
-  `add_svg`/foreign geometry needs a real SVG backend; otherwise export is
-  explicitly incomplete and validation reports the IR/SVG mismatch. Backend-
-  specific differences and font substitution remain possible.
+  matplotlib when an IR exists. Backend-specific differences and font
+  substitution are reported; missing exports are not synthesized as success.
 * `deckkit.py` requires python-pptx and Pillow; native chart creation also uses
   XlsxWriter. LibreOffice and pdftoppm generate real PDF/PNG only if present.
   python-pptx cannot perfectly predict final PowerPoint line breaking. Preserve
@@ -33,11 +31,11 @@ final previews.
   necessarily the entire ZIP package or core metadata. Adding/deleting/reordering
   pages and edit-time arbitrary XML/theme rewrites need an explicit redesign
   workflow, not a false claim of local editing.
-* `resultkit.py` accepts mapping/list forms of the runtime contract. Missing
-  actual values are null and unresolved; requirement text is retained only in
-  `contract_specification`, never substituted as a result. Unresolved fields
-  prevent success and fail strict mode. Provide actual values in `summary.json`
-  where a human can determine them.
+* `resultkit.py` accepts mapping/list forms of the runtime contract. Unknown
+  requirement-valued fields are preserved verbatim and marked as contract
+  text instead of being misrepresented as newly generated values. Provide
+  their actual values in
+  `summary.json` where a human can determine them.
 
 An inability to complete an exact requested representation is a visible partial
 result, never an invitation to fabricate scientific facts or output artifacts.

@@ -33,9 +33,7 @@ names that overwrite previous runs.
 exports exist, their validation errors are resolved, visual review happened,
 and no contract field remains unresolved. Otherwise use `partial` with an
 executable remaining-work entry. Do not hide a source ambiguity merely to get
-a green contract result. On an unresolved strict run, `resultkit.py` still writes
-`result.json` and returns nonzero; retain that truthful partial result instead of
-discarding it or entering an unchanged retry loop.
+a green contract result.
 
 ## Budget tactics (64 model requests / 900 seconds when specified)
 
