@@ -10,29 +10,6 @@ merely mimic colors or add its name to a blank presentation. Preserve the
 source's scientific claims/evidence and the template's attached style hierarchy
 through real editable PPTX delivery and rendered review.
 
-
-## Completion contract
-
-1. Bind every slide to an actual template layout and retain its requested and
-   actual `layout_binding` part names. Use semantic placeholders for body,
-   comparison, picture and caption content. Orphaned template parts, a stock
-   theme and bitmap-flattened masters do not establish inheritance.
-2. Preserve inherited font size and paragraph spacing unless explicit styling
-   or measured overflow requires a documented local adjustment. Preserve figure
-   aspect ratio and attach each caption to its evidence-bound figure or chart.
-3. Inspect source and template once, make one initial build/export, inspect
-   every slide, apply targeted spec corrections, then re-export and inspect the
-   affected final slides. Avoid blind unchanged reruns; reserve packaging time.
-4. Check every `output_contract` field against the final result. Requirement
-   prose is not an answer: unresolved values stay `null` with explicit status
-   and remaining work. Preview reports must match the final PPTX SHA256; stale
-   or hashless preview reports cannot certify success.
-5. For migration, keep a per-slide object-disposition ledger: source object,
-   output object, preserved/converted/unsupported status and limitation.
-   Unsupported objects remain explicit partial work, not silent omissions.
-   `references/ENGINE_CHECKS.md` records the real synthetic PPTX regression;
-   `tests/smoke_test.py` is not an official case or runtime prerequisite.
-
 ## Required resources
 
 Read `references/DECK_SCHEMA.md` (layout slots/build/local adaptation),

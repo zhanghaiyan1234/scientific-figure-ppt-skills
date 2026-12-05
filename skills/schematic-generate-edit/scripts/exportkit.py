@@ -2,7 +2,7 @@
 """Honest multi-backend SVG -> real PNG/PDF exporter.
 
 Usage: python3 exportkit.py --svg figure.svg --stem preview --dpi 300
-Optional: --backend auto|cairosvg|rsvg-convert|inkscape|resvg|chromium and
+Optional: --backend auto|cairosvg|rsvg-convert|inkscape|resvg|libreoffice|chromium and
 --fallback-ir resolved.json (figurekit geometry-preserving matplotlib export).
 
 Each backend is attempted in an isolated temporary file and its actual error is
@@ -79,6 +79,20 @@ def _svg_dimensions(svg):
     return max(1,math.ceil(width)),max(1,math.ceil(height))
 
 
+def _libreoffice(svg,output,kind,dpi):
+    """Render the real SVG (custom geometry included) with LibreOffice's own engine."""
+    exe=shutil.which("soffice") or shutil.which("libreoffice")
+    if not exe:raise FileNotFoundError("LibreOffice is not installed")
+    outdir=Path(tempfile.mkdtemp(prefix=".exportkit-lo-",dir=str(output.parent)))
+    try:
+        code,out,err=_run([exe,"--headless","--norestore","--convert-to",kind,"--outdir",str(outdir),str(svg)],timeout=180)
+        produced=sorted(outdir.glob("*."+kind))
+        if not produced:raise ValueError(f"LibreOffice produced no {kind}; returncode {code}; {(err or out)[-500:]}")
+        shutil.copyfile(produced[0],output)
+    finally:
+        shutil.rmtree(outdir,ignore_errors=True)
+
+
 def _command_backend(name,svg,output,kind,dpi):
     if name=="rsvg-convert":
         cmd=["rsvg-convert"]
@@ -105,6 +119,8 @@ def _attempt(name,svg,output,kind,dpi):
     try:
         if name=="cairosvg":
             _cairo(svg,output,kind,dpi);code,out,err=0,"",""
+        elif name=="libreoffice":
+            _libreoffice(svg,output,kind,dpi);code,out,err=0,"",""
         else:code,out,err=_command_backend(name,svg,output,kind,dpi)
         if code!=0:return False,{"backend":name,"returncode":code,"stderr":err[-2000:],"stdout":out[-500:]}
         info=_verify(output,kind)
@@ -115,7 +131,8 @@ def _attempt(name,svg,output,kind,dpi):
 
 def available_backends():
     result={"cairosvg":False,"rsvg-convert":shutil.which("rsvg-convert"),"inkscape":shutil.which("inkscape"),
-            "resvg":shutil.which("resvg"),"chromium":shutil.which("chromium"),"google-chrome":shutil.which("google-chrome")}
+            "resvg":shutil.which("resvg"),"libreoffice":shutil.which("soffice") or shutil.which("libreoffice"),
+            "chromium":shutil.which("chromium"),"google-chrome":shutil.which("google-chrome")}
     try:
         import cairosvg  # noqa
         result["cairosvg"]=True
@@ -138,7 +155,7 @@ def export_svg(svg_path,png_path=None,pdf_path=None,dpi=300,backend="auto",fallb
     svg=Path(svg_path).resolve()
     if not svg.is_file():raise FileNotFoundError(svg)
     if dpi<1:raise ValueError("dpi must be positive")
-    if backend=="auto":names=["cairosvg","rsvg-convert","inkscape","resvg","chromium","google-chrome"]
+    if backend=="auto":names=["cairosvg","rsvg-convert","inkscape","resvg","libreoffice","chromium","google-chrome"]
     else:names=[backend]
     requested=[k for k,v in (("png",png_path),("pdf",pdf_path)) if v]
     attempts={"png":[],"pdf":[]};result={"svg":str(svg),"backend_request":backend,"requested":requested,

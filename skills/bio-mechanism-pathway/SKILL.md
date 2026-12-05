@@ -6,111 +6,97 @@ description: Build or edit evidence-grounded biological mechanism and pathway di
 # Biological mechanism pathway
 
 Create an **editable, scientifically justified mechanism map** from primary
-research evidence. Mechanism semantics take precedence over attractive icons,
-reference-figure decoration or memorized biology. Every molecular identity,
-state, localization, direction and relationship needs explicit evidence.
+research evidence. Mechanism semantics take precedence over icons, reference-
+figure decoration or memorized biology. Success requires **completeness** (every
+molecular identity, state, compartment, interaction and direction in the source
+appears) and **genuine derivation** (every element has a primary-source quote).
+Do not draw from memory or from a secondary `figure03` alone.
 
+## Budget and read-once discipline
 
-## Completion contract
+Limits: 64 model requests, 900 s, 16,384 tokens per response. Read the primary
+article **once and completely**; do not re-read it or the references for every
+case. The IR schema below is self-contained; `references/*.md` are optional deep
+dives. Run one render and one validation per case; fix biology or geometry by
+editing the IR/patch, not by blind re-runs.
 
-1. Scope coverage to the requested mechanism, not every molecule in the paper.
-   Write `coverage.json` with `required`, `included` and `excluded` lists.
-   Include the requested trigger/upstream states, direct interactions,
-   compartments/conditions, parallel branches, feedback and requested downstream
-   phenotype. Each included item has a primary-source `{doc/path, locator,
-   quote}`; each exclusion has a reason. Do not omit a required branch merely
-   because layout is difficult.
-2. Check the ledger against the IR in both directions before rendering and
-   again before delivery. Check every `output_contract` field against the final
-   result. Requirement prose is not an answer: unresolved values stay `null`
-   with explicit status and remaining work.
-3. Read each source once, make one draft render, then apply targeted IR/patch
-   corrections and render the corrected final figure. Avoid blind unchanged
-   reruns. Reserve at least 120 seconds for final export, validation and
-   packaging within the 900-second/64-request budget.
-4. Condition-specific activation and inhibition between the same endpoints is
-   valid only with distinct, source-backed, visible condition labels. Success
-   requires editable SVG, truthful final PNG/PDF, mechanism/source mapping and
-   final-artifact validation. `references/ENGINE_CHECKS.md` records tested
-   behavior; `tests/smoke_test.py` is synthetic development regression, not an
-   official case or runtime prerequisite.
+## IR quick reference (self-contained)
 
-## Read first
+Write `figure.json` directly. `entities` (alias `nodes`), `groups` (alias
+`compartments`) and `edges` (alias `relations`) are accepted. Every scientific
+element needs a `source` key naming an entry in `sources`; layout-only choices
+are `layout_only` and must not add biological evidence.
 
-`references/EVIDENCE.md` (especially primary-vs-secondary sources),
-`references/FIGURE_SCHEMA.md`, `references/RUNTIME.md`,
-`references/VISUAL_QA.md`, and `references/LIMITATIONS.md`.
-
-## Crucial biological rules
-
-1. Match organism/system, cell/compartment, molecular names and experimental
-   state to supplied primary material. A secondary reference named `figure03`
-   may guide a requested visual edit/composition, but cannot supply the primary
-   paper's mechanism, organism, subcellular location or assay magnitude.
-2. Preserve named molecular states: an unmodified protein, phosphorylated form,
-   bound complex, translocated pool and downstream phenotype are not freely
-   interchangeable. Gene/protein identifiers, capitalization, P marks and
-   transcript/protein qualifiers stay source-exact.
-3. Activation uses a directed arrow; inhibition uses a T-bar; binding is
-   normally undirected; modification is a source-qualified event; transport
-   has origin and destination; compartment containment is actual membership.
-   Do not infer activation from colocalization, causality from correlation,
-   transport from a picture of two compartments, or specificity from
-   unspecified general knowledge.
-4. Feedback/cycles are allowed when directly supported. Use separate paths or
-   condition annotations when regulation differs by experimental condition,
-   rather than collapsing contradictory source statements into one arrow.
-5. Group containment and membrane shapes communicate biological localization,
-   not background decoration. Any assumed layout is `layout_only`, never new
-   biological evidence. Missing labels or unresolved directions belong in
-   `uncertainty`, not in model-memory completion.
-
-## Workflow
-
-### 1. Read biology and contract
-
-Read `/input/case.json`, `/input/task.md`; identify requested mechanism, exact
-source/reference, output language/dimensions/source constraints and `case_id`.
-Create `/app/work/<case_id>/` and run once:
-
-```bash
-S=/skills/weekly-skill/scripts
-python3 "$S/material_probe.py" --root /input --outdir /app/work/<case_id>/material
+```json
+{
+  "schema": "figurekit.ir.v2",
+  "title": "Requested mechanism",
+  "canvas": {"width_px": 1100, "height_px": 720, "auto_size": true,
+             "font_family": "Arial, Helvetica, sans-serif", "padding": 48},
+  "sources": {"paper": {"path": "material.pdf", "sha256": "hash",
+              "page": 7, "figure": "Figure 3", "quote": "verbatim evidence"}},
+  "entities": [
+    {"id": "kinase", "label": "Exact kinase (state)", "group": "cytosol", "source": "paper"},
+    {"id": "target_P", "label": "Phosphorylated target", "group": "cytosol", "source": "paper"},
+    {"id": "phenotype", "label": "Downstream phenotype", "group": "nucleus", "source": "paper"}
+  ],
+  "groups": [
+    {"id": "cytosol", "label": "Cytosol", "kind": "compartment", "source": "paper"},
+    {"id": "nucleus", "label": "Nucleus", "kind": "membrane", "source": "paper"}
+  ],
+  "edges": [
+    {"id": "r1", "from": "kinase", "to": "target_P", "kind": "modification",
+     "route": "orthogonal", "source": "paper"},
+    {"id": "r2", "from": "target_P", "to": "phenotype", "kind": "activation",
+     "route": "orthogonal", "source": "paper"}
+  ],
+  "legend": "auto",
+  "notes": [],
+  "uncertainty": []
+}
 ```
 
-Read the paper sections, primary source figures/captions and supplementary
-pages that define the requested mechanism and its evidence boundaries. Make a
-primary-source evidence ledger for each in-scope molecule (state included),
-precursor/product, biological process, compartment and time/condition when
-relevant. For each requested secondary reference, list the
-separate concepts: requested labels/edits, styling-only choices and biological
-statements needing primary support. Never blend systems.
+Shapes: `rect`/`rectangle`, `rounded`, `ellipse`/`circle`, `diamond`, `hexagon`,
+`membrane`. Relation kinds: `activation` (directed arrow), `inhibition` (T-bar),
+`binding` (normally undirected), `modification` (dashed arrow), `transport`
+(origin→destination), `containment`, `flow`, `sequence`. Route: `straight`,
+`orthogonal`, `curved`; use `source_port`/`target_port` or explicit coordinates
+when routing or collision avoidance requires it. Omit `x`/`y` to allow automatic
+layout. Compartment containment is real membership, never a generic association.
 
-Inspect any source SVG with `figurekit.py inspect` before planning edits. If
-allowable creation rather than modifying the named reference, build new IR.
-If local editing is requested, use minimal XML/IR edits and preserve unrelated
-objects, identifiers, source layer styles and paths.
+## Complete extraction (do not skip)
 
-### 2. Resolve the mechanism before drawing
+1. Run the inventory once and read the **primary article text page by page**:
 
-Create a table with `entity/state, compartment, interaction_kind, from, to,
-condition, primary source+page/quote, confidence, depiction`. Decide which
-relationship is direct and which is bounded interpretation. Hide no upstream
-or phenotype simply because auto-layout is difficult. Use a note or visually
-separate marker for uncertainty rather than assigning a stronger arrow type.
+   ```bash
+   S=/skills/weekly-skill/scripts
+   python3 "$S/material_probe.py" --root /input --outdir /app/work/<case_id>/material
+   ```
 
-Choose a reading sequence and spatial nesting consistent with the primary
-biology. Extracellular/intracellular/nuclear labels and membrane transitions
-must match the actual experimental system. Feedback loops require routing and
-labels that remain legible, not conversion to a different one-way model.
+   Read the paper's mechanism results, primary figures/captions and relevant
+   supplementary pages. Match organism/system, compartment, molecular names and
+   experimental state to the primary material, not to general knowledge.
 
-### 3. Construct and render source-backed IR
+2. Write `coverage.json` — an exhaustive mechanism ledger, each row with page
+   and verbatim quote. List **every**:
+   - molecular identity with its exact state (unmodified, phosphorylated, bound
+     complex, translocated pool, downstream phenotype) and localization;
+   - interaction with direction and kind (who acts on whom);
+   - compartment/group and its membership;
+   - feedback/cycle and any condition under which regulation differs.
 
-Write `figure.json` using exact `entities`, `groups` and `edges`. Give every
-object a `source` reference; use `activation`, `inhibition`, `binding`,
-`modification`, `transport`, `containment`, `flow`, or `sequence` deliberately.
-Named `ports`, `route`, `label_offset`, distinct molecular states and explicit
-coordinates are preferable to an unreadable automatic mechanism map.
+3. Build `figure.json` only from the ledger. Reject any IR element without a
+   ledger entry and any ledger entry missing from the IR. Preserve gene/protein
+   identifiers, capitalization, P marks and transcript/protein qualifiers
+   exactly; do not interchange molecular states.
+
+4. Coverage audit before rendering: confirm every ledger molecule/state,
+   interaction, direction and compartment appears in the IR with a `source`, and
+   every IR element traces to the ledger. Do not infer activation from
+   colocalization, causality from correlation, transport from a two-compartment
+   picture, or specificity from unspecified background knowledge.
+
+## Construct and render
 
 ```bash
 python3 "$S/figurekit.py" create --ir figure.json --out mechanism.svg \
@@ -121,7 +107,11 @@ python3 "$S/validatekit.py" --ir figure.json --svg mechanism.svg \
   --out validation.json
 ```
 
-For a supplied editable SVG use:
+For a supplied editable SVG run `figurekit.py inspect` first, then apply the
+narrowest patch (`set_text`, `set_style`, `move`, `update_edge`, `remove` with
+explicit `cascade`, `add_entity`/`add_edge`/`add_group`/`add_note`/`add_svg`),
+each with a source and reason. Preserve unrelated objects, identifiers, source
+layers and paths. Validate the **edited** resolved IR against the edited SVG:
 
 ```bash
 python3 "$S/figurekit.py" edit --svg existing.svg --patch patch.json \
@@ -132,28 +122,29 @@ python3 "$S/validatekit.py" --ir edited.resolved.json --svg edited.svg \
   --out edited.validation.json
 ```
 
-The `--resolved` file on edit is the actual edited IR; using the original IR
-for validation would invalidate a moved node's geometry. T-bar/arrow semantics,
-actual legend signatures and preservation records are checked. `--audit` and
-checked source quotes do not certify biological entailment; read them yourself.
+Use `sequence`/`flow`/`containment` by meaning, `binding` only for genuine
+association. Feedback/cycles are allowed when directly supported; use separate
+paths or condition annotations rather than collapsing contradictory statements
+into one arrow.
 
-### 4. Review the real figure
+## Fidelity and visual self-audit before release
 
-Open real PNG/PDF and compare each source relationship, modification state,
-localization and direction to primary evidence. Fix collisions through ports,
-routing and geometry—not changed biology. Verify multiple parallel regulation
-not erroneously drawn as one route, compartments do not overlap accidentally,
-membrane crossing remains transport, feedback remains visible, modification
-dashes/glyphs survive export, and no legend swatch contradicts the canvas.
-Resolve `geometry.overlap`, `semantic_*`, source/canvas and legend errors.
-Check actual CJK/Greek/sub/superscript letters and min-size labels.
+Resolve every validation error, then re-check completeness against
+`coverage.json`. Open the real PNG/PDF and compare each relationship, state,
+localization and direction to primary evidence; fix collisions via ports/routing
+rather than by changing biology. Verify parallel regulation is not merged into
+one route, compartments do not overlap accidentally, membrane crossing remains
+transport, feedback is visible, modification dashes/glyphs survive export, and
+no legend swatch contradicts the canvas. Check CJK/Greek/sub/superscript glyphs
+and minimum text size.
 
-### 5. Deliver
+## Deliver
 
-Copy final SVG, PNG, PDF, resolved IR, mechanism/source mapping, edit audit,
+Copy the final SVG, PNG, PDF, resolved IR, `coverage.json`, edit audit,
 validation and visual review to `/app/output/`. In `summary.json` include
 sources, source role, uncertainty, limitations, change records and real export
-backends. Be explicit about identity/source mismatches not silently corrected.
+backends; be explicit about identity/source mismatches not silently corrected.
+Then:
 
 ```bash
 python3 "$S/resultkit.py" --case /input/case.json --summary summary.json \
